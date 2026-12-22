@@ -25,14 +25,18 @@ final class HistoryWindowControllerTests: XCTestCase {
                             calendar: Self.utc, pricesCheckedOn: nil)
     }
 
+    private var day = Date(timeIntervalSince1970: 1_800_000_000)
+
     private func make() -> HistoryWindowController {
-        HistoryWindowController(load: { [unowned self] period in
+        HistoryWindowController(load: { [unowned self] pick in
+            guard let period = pick() else { return nil }
             self.loads.append(period)
             return await withCheckedContinuation { self.waiting.append($0) }
-        }, present: { [unowned self] _ in self.presented += 1 })
+        }, today: { [unowned self] in self.day }, coalesce: .milliseconds(20),
+           present: { [unowned self] _ in self.presented += 1 })
     }
 
-    private func settle() async { for _ in 0..<20 { await Task.yield() } }
+    private func settle() async { for _ in 0..<30 { await Task.yield() } }
 
     /// Lands the oldest load with a page of the period it asked for.
     private func land(file: StaticString = #filePath, line: UInt = #line) async {
@@ -41,6 +45,12 @@ final class HistoryWindowControllerTests: XCTestCase {
         let next = waiting.removeFirst()
         next.resume(returning: page(loads[loads.count - waiting.count - 1]))
         await settle()
+    }
+
+    /// Lands every load until none is left.
+    private func landAll() async {
+        await settle()
+        while !waiting.isEmpty { await land() }
     }
 
     override func tearDown() {
@@ -56,7 +66,7 @@ final class HistoryWindowControllerTests: XCTestCase {
         XCTAssertEqual(window.title, "History")
         XCTAssertEqual(window.appearance?.name, .darkAqua, "dark on every Mac")
         XCTAssertEqual(window.contentMinSize, NSSize(width: 560, height: 420), "of content, title bar not counted")
-        XCTAssertEqual(window.frameAutosaveName, "Kvotar.History")
+        XCTAssertEqual(window.frameAutosaveName, "Kvotar.HistoryPage", "a new name: the old saved frame is ignored")
         XCTAssertFalse(window.isReleasedWhenClosed)
         window.close()
         controller.show()
@@ -64,25 +74,25 @@ final class HistoryWindowControllerTests: XCTestCase {
         XCTAssertEqual(presented, 2)
     }
 
-    /// Open: one load. Focused while that load runs: still one. A focus later: one more.
-    func testOpenAndFocusLoadExactlyAsOften() async throws {
+    /// An open reads 30 days, then 7 days and 12 months; a focus while fresh reads nothing.
+    func testAnOpenReadsThreePagesAndAFocusNothingMore() async throws {
         let controller = make()
         controller.show()
         controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         await settle()
-        XCTAssertEqual(loads, [.thirtyDays], "open + becoming key = one load")
-        await land()
+        XCTAssertEqual(loads, [.thirtyDays], "one read at a time")
+        await landAll()
+        XCTAssertEqual(loads, [.thirtyDays, .sevenDays, .twelveMonths])
         XCTAssertEqual(controller.viewModel.page?.period, .thirtyDays)
         controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         await settle()
-        XCTAssertEqual(loads.count, 2, "a later focus is one more")
-        await land()
+        XCTAssertEqual(loads.count, 3, "a focus while the pages are fresh reads nothing")
+        controller.windowForTesting?.close()
     }
 
-    /// Both ways in, wired as the app wires them: after another period was chosen, the menu item
-    /// and the popover's footer each give exactly one `30 days` load; the footer first closes the
-    /// active surface. A focus keeps the period.
-    func testBothWaysInOpenOnThirtyDaysWithOneLoadEach() async throws {
+    /// Both ways in, wired as the app wires them, open on `30 days`; a held page swaps in with no
+    /// read. The footer first closes the active surface. A focus keeps the period.
+    func testBothWaysInOpenOnThirtyDays() async throws {
         let controller = make()
         var menuItem: (() -> Void)?
         let popover = AppViewModel()
@@ -91,50 +101,42 @@ final class HistoryWindowControllerTests: XCTestCase {
 
         let openFromMenu = try XCTUnwrap(menuItem)
         openFromMenu()
-        await land()
+        await landAll()
         controller.viewModel.select(.twelveMonths)
-        await land()
+        XCTAssertEqual(controller.viewModel.page?.period, .twelveMonths, "at once")
         controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         XCTAssertEqual(controller.viewModel.target, .twelveMonths, "a focus keeps the period")
-        await land()
 
-        var before = loads.count
         openFromMenu()
-        await settle()
-        XCTAssertEqual(Array(loads.dropFirst(before)), [.thirtyDays], "the menu item: one 30-day load")
-        await land()
-
+        XCTAssertEqual(controller.viewModel.page?.period, .thirtyDays, "the menu item: 30 days")
         controller.viewModel.select(.sevenDays)
-        await land()
-        before = loads.count
         popover.openHistory()
-        await settle()
         XCTAssertEqual(surfacesClosed, 1, "the footer closes the active surface first")
-        XCTAssertEqual(Array(loads.dropFirst(before)), [.thirtyDays], "the footer: one 30-day load")
-        await land()
-        XCTAssertEqual(controller.viewModel.page?.period, .thirtyDays)
+        XCTAssertEqual(controller.viewModel.page?.period, .thirtyDays, "the footer: 30 days")
+        await settle()
+        XCTAssertEqual(loads.count, 3, "held pages, nothing read")
         XCTAssertEqual(presented, 3)
+        controller.windowForTesting?.close()
     }
 
-    /// Closed during a year's read and opened again before it returns: the new `30 days` load
-    /// waits for that read to end, so two never run at once, and the year never shows.
+    /// Closed during a read and opened again before it returns: the new `30 days` read waits for
+    /// that one to end, so two never run at once, and its result never shows.
     func testAQuickReopenNeverRunsTwoLoads() async throws {
         let controller = make()
         controller.show()
         await land()
-        controller.viewModel.select(.twelveMonths)
         await settle()
         controller.windowForTesting?.close()
         controller.show()
         await settle()
-        XCTAssertEqual(loads, [.thirtyDays, .twelveMonths], "nothing new while the year still reads")
+        XCTAssertEqual(loads, [.thirtyDays, .sevenDays], "nothing new while 7 days still reads")
         XCTAssertEqual(waiting.count, 1)
-        waiting.removeFirst().resume(returning: page(.twelveMonths))
+        waiting.removeFirst().resume(returning: page(.sevenDays))
         await settle()
-        XCTAssertEqual(controller.viewModel.page?.period, .thirtyDays, "the year never shows")
-        XCTAssertEqual(loads, [.thirtyDays, .twelveMonths, .thirtyDays], "then one 30-day load")
-        await land()
-        XCTAssertTrue(waiting.isEmpty)
+        XCTAssertNil(controller.viewModel.page, "closing dropped the pages; the late one never shows")
+        XCTAssertEqual(loads, [.thirtyDays, .sevenDays, .thirtyDays], "then one 30-day read")
+        await landAll()
+        XCTAssertEqual(controller.viewModel.page?.period, .thirtyDays)
         controller.windowForTesting?.close()
     }
 
@@ -142,8 +144,8 @@ final class HistoryWindowControllerTests: XCTestCase {
     /// layout, after a resize below it, and after a saved frame that was smaller. SwiftUI never
     /// sizes the window.
     func testTheContentNeverGoesBelowItsMinimum() async throws {
-        NSWindow.removeFrame(usingName: "Kvotar.History")
-        defer { NSWindow.removeFrame(usingName: "Kvotar.History") }
+        NSWindow.removeFrame(usingName: HistoryWindowController.frameName)
+        defer { NSWindow.removeFrame(usingName: HistoryWindowController.frameName) }
         let controller = make()
         controller.show()
         let window = try XCTUnwrap(controller.windowForTesting)
@@ -171,46 +173,98 @@ final class HistoryWindowControllerTests: XCTestCase {
         window.setFrame(from: "40 40 300 200 0 0 1440 900 ")
         controller.show()
         content("after a small saved frame")
-        await land()
+        await landAll()
         window.close()
     }
 
-    /// Closed with periods queued and no account change: nothing more is read while closed, and
-    /// the next open is exactly one `30 days` load.
+    /// Closed mid-read: nothing more is read while closed, the held pages are gone, and the next
+    /// open reads `30 days` first.
     func testClosingStopsItsWork() async throws {
         let controller = make()
         controller.show()
         await land()
-        controller.viewModel.select(.sevenDays)
-        controller.viewModel.select(.twelveMonths)
         await settle()
         controller.windowForTesting?.close()
         await settle()
         waiting.removeFirst().resume(returning: page(.sevenDays))   // the 7-day read returns late
         await settle()
         XCTAssertEqual(loads, [.thirtyDays, .sevenDays], "nothing starts after close")
+        XCTAssertTrue(controller.viewModel.held.isEmpty)
         controller.show()
         await settle()
-        XCTAssertEqual(loads, [.thirtyDays, .sevenDays, .thirtyDays], "the next open: one 30-day load")
-        await land()
-        XCTAssertTrue(waiting.isEmpty)
+        XCTAssertEqual(loads, [.thirtyDays, .sevenDays, .thirtyDays], "the next open: 30 days first")
+        await landAll()
+        controller.windowForTesting?.close()
     }
 
-    /// A closed window's account change empties the page and loads nothing until the next open.
-    func testAClosedWindowsAccountChangeLoadsAtTheNextOpen() async throws {
+    /// A closed window reads nothing for new rows, a new day or an account change; the next open
+    /// reads.
+    func testAClosedWindowReadsAtTheNextOpen() async throws {
         let controller = make()
         controller.show()
-        await land()
+        await landAll()
         controller.windowForTesting?.close()
-        controller.refreshIfOpen()
+        controller.recordsChanged()
+        controller.dayMayHaveChanged()
         controller.accountChanged()
+        try await Task.sleep(for: .milliseconds(60))
         await settle()
         XCTAssertNil(controller.viewModel.page)
-        XCTAssertEqual(loads.count, 1, "nothing loads while closed")
+        XCTAssertEqual(loads.count, 3, "nothing reads while closed")
         controller.show()
         await settle()
-        XCTAssertEqual(loads.count, 2)
-        await land()
+        XCTAssertEqual(loads.count, 4)
+        await landAll()
+        controller.windowForTesting?.close()
+    }
+
+    /// A burst of writes is one "records changed": each page is read again once, the one shown
+    /// first, and the page stays on screen meanwhile.
+    func testABurstOfWritesIsOneRefresh() async throws {
+        let controller = make()
+        controller.show()
+        await landAll()
+        controller.viewModel.select(.sevenDays)
+        for _ in 0..<5 { controller.recordsChanged() }
+        try await Task.sleep(for: .milliseconds(60))
+        await settle()
+        XCTAssertEqual(controller.viewModel.page?.period, .sevenDays, "the page stays")
+        await landAll()
+        XCTAssertEqual(Array(loads.dropFirst(3)), [.sevenDays, .thirtyDays, .twelveMonths])
+        controller.windowForTesting?.close()
+    }
+
+    /// An account change empties the window and all three pages at once and reads again on the
+    /// same period; a pending refresh is dropped with them.
+    func testAnAccountChangeEmptiesAllThree() async throws {
+        let controller = make()
+        controller.show()
+        await landAll()
+        controller.viewModel.select(.twelveMonths)
+        controller.recordsChanged()
+        controller.accountChanged()
+        XCTAssertNil(controller.viewModel.page)
+        XCTAssertTrue(controller.viewModel.held.isEmpty)
+        try await Task.sleep(for: .milliseconds(60))
+        await landAll()
+        XCTAssertEqual(Array(loads.dropFirst(3)), [.twelveMonths, .thirtyDays, .sevenDays], "read once each")
+        XCTAssertEqual(controller.viewModel.page?.period, .twelveMonths)
+        controller.windowForTesting?.close()
+    }
+
+    /// A new local day, on a wake or at midnight, makes the pages stale; the same day does not.
+    func testANewDayReadsThePagesAgain() async throws {
+        let controller = make()
+        controller.show()
+        await landAll()
+        controller.dayMayHaveChanged()
+        await settle()
+        XCTAssertEqual(loads.count, 3)
+        day = day.addingTimeInterval(86_400)
+        controller.dayMayHaveChanged()
+        await landAll()
+        XCTAssertEqual(loads.count, 6)
+        controller.windowForTesting?.close()
     }
 
     /// The page's Plan Check link reaches the controller's callback.

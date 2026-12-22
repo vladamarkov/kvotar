@@ -241,6 +241,16 @@ final class PollCoordinator {
     /// Called on the main actor after a past-readings import wrote its rows, so an open History
     /// window shows the weeks the Plan check now reads.
     var onPastReadingsImported: ((Tool) -> Void)?
+    /// Rows the History page reads were written (a poll, local ingestion, a backfill, owners
+    /// assigned). Called on every such write; the window coalesces them.
+    var onHistoryRecordsChanged: (() -> Void)?
+    /// The clock turned in a way that may start a new local day (midnight, a clock or zone
+    /// change, a wake).
+    var onHistoryDayMayHaveChanged: (() -> Void)?
+    /// The `refreshDailyReport` reasons that follow a committed write.
+    static let historyWriteReasons: Set<String> = ["poll", "jsonl", "backfill", "backfill-repairs", "session-owners"]
+    /// The `refreshDailyReport` reasons that follow a turn of the clock.
+    static let historyDayReasons: Set<String> = ["midnight", "calendar", "wake", "day"]
 
     /// The switch could not be written, so it did not happen: the previous account stays live
     /// and the poll counts as failed. The next poll tries again.
@@ -1537,6 +1547,10 @@ final class PollCoordinator {
     /// read at call time so a zone change is honoured on the very next read.
     func refreshDailyReport(_ tool: Tool, reason: String) {
         noteReadRequest(tool, reason: reason)
+        // The History window holds pages read from the same rows: a write tells it they are
+        // stale, a turn of the clock that the local day may have changed.
+        if Self.historyWriteReasons.contains(reason) { onHistoryRecordsChanged?() }
+        if Self.historyDayReasons.contains(reason) { onHistoryDayMayHaveChanged?() }
         // The Usage breakdown period on screen, when it is not today, is read at the same
         // moments as today's report.
         if let shown = viewModel.shownPeriod(tool), shown != .today {
@@ -2077,8 +2091,19 @@ final class PollCoordinator {
     /// same owner-pass wait and account checks as `historyReport`. `nil` with no store, or when no
     /// attempt could read one account per tool; the window then keeps what it shows.
     func historyPage(period: HistoryPeriod) async -> HistoryPage? {
-        await readHistory { [attribution, clock] () async -> HistoryPage? in
+        await historyPage(pick: { period })
+    }
+
+    /// The History page of the period `pick` returns. `pick` is called once, after the owner-pass
+    /// wait and just before the first read, so the window chooses what to read only when the read
+    /// can start; a repeat across an account change or a pass reads the same period. Nothing is
+    /// read when it returns nil.
+    func historyPage(pick: @escaping @MainActor () -> HistoryPeriod?) async -> HistoryPage? {
+        var picked: HistoryPeriod??
+        return await readHistory { [attribution, clock] () async -> HistoryPage? in
             guard let attribution else { return nil }
+            if picked == nil { picked = .some(pick()) }
+            guard let period = picked ?? nil else { return nil }
             let now = clock()
             let calendar = Calendar.current
             guard let facts = await attribution.historyPageFacts(

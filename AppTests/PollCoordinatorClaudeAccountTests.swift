@@ -929,6 +929,82 @@ final class PollCoordinatorClaudeAccountTests: XCTestCase {
         XCTAssertEqual(readWhileHeld, 0, "and reads nothing")
     }
 
+    /// The window picks its period only once the owner pass has cleared, just before the read,
+    /// and once: a read repeated across a pass reads the same period. A pick of nothing reads
+    /// nothing.
+    func testTheHistoryPagePicksItsPeriodWhenTheReadCanStart() async throws {
+        try await legacyTodaysSession("s-1", account: userA, tokens: 30)
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .claude), value: nil)
+        var picks: [Bool] = []
+        var page: HistoryPage?
+        var loadTask: Task<HistoryPage?, Never>?
+        coordinator.whileOwnerPassRunsForTesting = { [unowned self] _ in
+            let load = Task { [coordinator = self.coordinator!] in
+                await coordinator.historyPage(pick: {
+                    picks.append(coordinator.holdsLocalRead(.claude))
+                    return .sevenDays
+                })
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertEqual(picks, [], "nothing is picked while the pass holds the store")
+            loadTask = load
+        }
+        await coordinator.runSessionOwnerPass(tool: .claude)
+        coordinator.whileOwnerPassRunsForTesting = nil
+        page = await loadTask?.value
+        XCTAssertEqual(picks, [false], "picked once, after the pass")
+        XCTAssertEqual(page?.period, .sevenDays)
+
+        try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey(tool: .claude), value: nil)
+        var reads = 0
+        picks = []
+        coordinator.afterHistoryReadForTesting = { [unowned self] in
+            reads += 1
+            if reads == 1 { await self.coordinator.runSessionOwnerPass(tool: .claude) }
+        }
+        page = await coordinator.historyPage(pick: { picks.append(false); return .twelveMonths })
+        coordinator.afterHistoryReadForTesting = nil
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(picks.count, 1, "the read across the pass is repeated, not picked again")
+        XCTAssertEqual(page?.period, .twelveMonths)
+
+        reads = 0
+        coordinator.afterHistoryReadForTesting = { reads += 1 }
+        let nothing = await coordinator.historyPage(pick: { nil })
+        coordinator.afterHistoryReadForTesting = nil
+        XCTAssertNil(nothing)
+    }
+
+    /// A committed write tells the History window its pages are stale; a turn of the clock that
+    /// the day may have changed. Reads that write nothing say neither.
+    func testWritesAndTurnsOfTheClockReachTheHistoryWindow() async throws {
+        var changed = 0, days = 0
+        coordinator.onHistoryRecordsChanged = { changed += 1 }
+        coordinator.onHistoryDayMayHaveChanged = { days += 1 }
+        await poll(reading(accountA, used: 9, plan: "max", email: "a@example.com"))
+        XCTAssertGreaterThanOrEqual(changed, 1, "a poll")
+        XCTAssertEqual(days, 0)
+        changed = 0
+        for reason in ["jsonl", "backfill", "backfill-repairs", "session-owners"] {
+            coordinator.refreshDailyReport(.claude, reason: reason)
+        }
+        XCTAssertEqual(changed, 4)
+        for reason in ["midnight", "calendar", "wake", "day"] {
+            coordinator.refreshDailyReport(.claude, reason: reason)
+        }
+        XCTAssertEqual(days, 4)
+        changed = 0
+        days = 0
+        for reason in ["open", "launch", "account", "coalesced"] {
+            coordinator.refreshDailyReport(.claude, reason: reason)
+        }
+        XCTAssertEqual(changed, 0)
+        XCTAssertEqual(days, 0)
+        coordinator.onHistoryRecordsChanged = nil
+        coordinator.onHistoryDayMayHaveChanged = nil
+    }
+
     /// A monthly reading of the first account taken with the meter.
     private func monthlyReading(used: Double) -> QuotaSnapshot {
         QuotaSnapshot(

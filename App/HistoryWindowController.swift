@@ -12,9 +12,10 @@ import KvotarUI
 /// brings it to the front. Flipping to `.regular` would grow a dock icon and an app menu on the
 /// first report, which changes the app's character for something that needs neither.
 ///
-/// The page is read again on every open and on every focus (`didBecomeKey`), so a first-launch
-/// window fills in as the STEP_95 backfill sweep lands rows behind it — nothing waits on the sweep.
-/// It shows the History page (docs/spec/history-v2.md, "The page"), dark on every Mac.
+/// It shows the History page (docs/spec/history-v2.md, "The page"), dark on every Mac. While open
+/// it holds the three periods' pages (`HistoryPageViewModel`): new rows make them stale and they
+/// are read again quietly, so a first-launch window fills in as the STEP_95 backfill sweep lands
+/// rows behind it. Closing drops them.
 @MainActor
 final class HistoryWindowController: NSObject, NSWindowDelegate {
     let viewModel: HistoryPageViewModel
@@ -25,12 +26,19 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     /// Puts the window in front. Tests record instead, so no window reaches the screen.
     private let present: (NSWindow) -> Void
 
-    init(load: @escaping (HistoryPeriod) async -> HistoryPage?,
+    /// How long a burst of writes is gathered into one "records changed".
+    private let coalesce: Duration
+    private var pendingChange: Task<Void, Never>?
+
+    init(load: @escaping HistoryPageViewModel.Load,
+         today: @escaping () -> Date = { Calendar.current.startOfDay(for: Date()) },
+         coalesce: Duration = .milliseconds(1_500),
          present: @escaping (NSWindow) -> Void = { window in
              NSApp.activate(ignoringOtherApps: true)
              window.makeKeyAndOrderFront(nil)
          }) {
-        self.viewModel = HistoryPageViewModel(load: load)
+        self.viewModel = HistoryPageViewModel(load: load, today: today)
+        self.coalesce = coalesce
         self.present = present
         super.init()
     }
@@ -43,9 +51,8 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         let window = self.window ?? makeWindow()
         self.window = window
         Self.keepMinimum(window)
-        // Not in `windowDidBecomeKey`: a focus is a reload, not an open, and keeps the period.
-        viewModel.prepareForOpen()
-        viewModel.reload()
+        // Every way in opens on `30 days`; a page already held swaps in at once.
+        viewModel.open()
         present(window)
     }
 
@@ -63,18 +70,30 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// The rows changed for the same account (past sessions got their owners): an open window
-    /// loads again, keeps the reader's place and what it shows until the load lands. A closed one
-    /// loads at its next open anyway.
-    func refreshIfOpen() {
-        guard window?.isVisible == true else { return }
-        viewModel.reloadAfterChange()
+    /// Rows the page reads were written. A burst is gathered into one: an open window then reads
+    /// its pages again, keeping the reader's place and what it shows until each lands. A closed
+    /// one holds nothing and reads at its next open.
+    func recordsChanged() {
+        guard viewModel.isOpen, pendingChange == nil else { return }
+        pendingChange = Task { [weak self, coalesce] in
+            try? await Task.sleep(for: coalesce)
+            guard let self, !Task.isCancelled else { return }
+            self.pendingChange = nil
+            self.viewModel.recordsChanged()
+        }
     }
 
-    /// The tool's account changed: the previous account's content leaves the window, open or
-    /// not, and an open one loads again, keeping the reader's place.
+    /// The local day may have turned (a wake, midnight, a clock or zone change).
+    func dayMayHaveChanged() {
+        viewModel.checkDay()
+    }
+
+    /// The tool's account changed: the previous account's pages leave the window at once, and
+    /// an open one reads again, keeping the reader's period.
     func accountChanged() {
-        viewModel.accountChanged(reload: window?.isVisible == true)
+        pendingChange?.cancel()
+        pendingChange = nil
+        viewModel.accountChanged()
     }
 
     private func makeWindow() -> NSWindow {
@@ -97,10 +116,14 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         // dangling and the next open would touch a freed object.
         window.isReleasedWhenClosed = false
         window.center()
-        window.setFrameAutosaveName("Kvotar.History")
+        // A new name: the frame saved by the earlier History window is ignored once, and the page
+        // opens at 860 × 640; later moves and resizes are remembered under this one.
+        window.setFrameAutosaveName(Self.frameName)
         window.delegate = self
         return window
     }
+
+    static let frameName = "Kvotar.HistoryPage"
 
     /// The least content the page is laid out for, title bar not counted.
     static let minimumContent = NSSize(width: 560, height: 420)
@@ -118,10 +141,10 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
 
     // MARK: NSWindowDelegate
 
-    /// Focus is a reopen: whatever the sweep or the live watchers landed since the last look is
-    /// picked up here.
+    /// A focus checks the local day and tries again a page that could not be read; fresh pages
+    /// are not read again.
     func windowDidBecomeKey(_ notification: Notification) {
-        viewModel.reload()
+        viewModel.focus()
     }
 
     /// A resize stops at the minimum content size.
@@ -130,9 +153,11 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         return NSSize(width: max(frameSize.width, least.width), height: max(frameSize.height, least.height))
     }
 
-    /// Closing hides the window: what it was reading is dropped and nothing owed is read until
-    /// the next open.
+    /// Closing hides the window: the running read and the held pages are dropped; nothing is
+    /// read until the next open.
     func windowWillClose(_ notification: Notification) {
+        pendingChange?.cancel()
+        pendingChange = nil
         viewModel.close()
     }
 }

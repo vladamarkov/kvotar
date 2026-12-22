@@ -622,8 +622,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // History window (STEP_109): the menu item and the popover footer link share one
         // controller; the page is read through the coordinator's attribution engine so it prices
         // with the popover's table. Opening from the popover closes the popover first.
-        let historyWindow = HistoryWindowController(load: { [weak coordinator] period in
-            await coordinator?.historyPage(period: period)
+        let historyWindow = HistoryWindowController(load: { [weak coordinator] pick in
+            await coordinator?.historyPage(pick: pick)
         })
         self.historyWindow = historyWindow
         // The page's Plan Check link opens the Plan check in its ordinary opening; History stays
@@ -631,12 +631,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         historyWindow.onOpenPlanCheck = { [weak self] in self?.planCheckWindow?.show() }
         coordinator.onAccountActivated = { [weak historyWindow] in historyWindow?.accountChanged() }
         coordinator.onSessionOwnersAssigned = { [weak historyWindow] in
-            historyWindow?.refreshIfOpen()
+            historyWindow?.recordsChanged()
         }
         // The imported weeks are read by the Plan check at once: an open History shows them too.
         coordinator.onPastReadingsImported = { [weak historyWindow] _ in
-            historyWindow?.refreshIfOpen()
+            historyWindow?.recordsChanged()
         }
+        // Every committed write the page reads (a poll, local ingestion, a backfill) makes its
+        // held pages stale; a turn of the clock may start a new local day.
+        coordinator.onHistoryRecordsChanged = { [weak historyWindow] in historyWindow?.recordsChanged() }
+        coordinator.onHistoryDayMayHaveChanged = { [weak historyWindow] in historyWindow?.dayMayHaveChanged() }
         // A pass that starts holding local reads takes the window's content away, as an account
         // change does; the load that follows waits for the pass.
         coordinator.onOwnerPassHoldStarted = { [weak historyWindow] in
