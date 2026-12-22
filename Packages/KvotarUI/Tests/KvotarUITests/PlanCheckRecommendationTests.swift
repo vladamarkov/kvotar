@@ -181,6 +181,8 @@ final class PlanCheckRecommendationTests: XCTestCase {
             XCTAssertEqual(f.panel.recommendation.notes.last, line, label)
             XCTAssertEqual(f.panel.reasonLines(showFinding: true).last, line, label)
             XCTAssertEqual(f.panel.reasonLines(showFinding: true).filter { $0 == line }.count, 1, label)
+            // A14: both wordings of the sentence are free of polling words.
+            XCTAssertNil(UserCopyRules.pollingWord(in: line), label)
         }
     }
 

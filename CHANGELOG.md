@@ -5,6 +5,18 @@ the line of their change.
 
 ## Unreleased
 
+- Plan Check no longer suggests a larger plan under a Keep heading: the tab offers Compare plans
+  instead, and says why keeping your plan wins when a limit ran out once or a few times and you got
+  through.
+- The Plan Check option to hide a suggestion is gone; a suggestion you hid before shows again.
+- The Plan Check window opens taller, unless you resized it yourself.
+- Compare plans keeps its header still while you drag, gives its verdict in one line with the rest
+  under Details, and draws your recorded use on a fixed scale with the selected allowance as a moving
+  track. Codex windows that end on the same day are told apart, and the plans next to yours are
+  named under the slider.
+- After you answer how often limits changed or delayed your work, Plan Check repeats it in the
+  same words (`You said limits changed or delayed your work a few times.`).
+
 ## [0.3.0 beta.18 (27)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.18) — 2026-12-22
 
 - Kvotar no longer warns of a usage jump when Codex briefly withdraws a weekly limit and brings
