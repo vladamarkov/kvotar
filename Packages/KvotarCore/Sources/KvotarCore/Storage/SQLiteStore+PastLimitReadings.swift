@@ -239,27 +239,6 @@ extension SQLiteStore {
         }
     }
 
-    /// One account's past readings and whether the source's import is done, read in one
-    /// transaction, so an import committing its rows and its done mark together is seen whole or
-    /// not at all.
-    public func readPastLimitState(tool: Tool, account: AccountKey?,
-                                   source: PastLimitReading.Source) throws
-        -> (readings: [PastLimitReading], importDone: Bool) {
-        try withPool { pool in
-            try pool.read { db in
-                let readings = try Row.fetchAll(db, sql: """
-                    SELECT * FROM past_limit_readings
-                    WHERE tool = ? AND account_key IS ?
-                    """, arguments: [tool.rawValue, account?.rawValue])
-                    .compactMap(Self.pastLimitReading(row:)).sorted()
-                let done = try String.fetchOne(
-                    db, sql: "SELECT value FROM settings WHERE key = ?",
-                    arguments: [Self.pastLimitsDoneKey(source)])
-                return (readings, done != nil)
-            }
-        }
-    }
-
     /// The tool's past readings of one account (nil: those with no account), in the order they
     /// were written: `read_at`, `resets_at`, `used_pct`, then the rest.
     public func readPastLimitReadings(tool: Tool, account: AccountKey?) throws

@@ -427,31 +427,26 @@ public actor AttributionEngine {
         return value / minutes
     }
 
-    /// The loaded pricing table's `version` / `updated`, for the diagnostics bundle (STEP_91).
-    /// Pass-through to the owned `EstimatedValueEngine` so callers keep a single attribution
-    /// dependency, exactly as `localValuePerMin` does.
-    /// The History window's payload (STEP_109), computed over this engine's own pricing engine so
-    /// there is exactly one pricing path — a second `EstimatedValueEngine` could load a different
-    /// table and let the window and the popover disagree about a dollar.
-    public func historyReport(now: Date = Date()) async -> HistoryReport {
-        await HistoryReportReader(store: store, valueEngine: valueEngine).report(now: now)
-    }
-
     /// The History page's facts for `[start, end)`, one account per tool, priced by this engine's
-    /// own table (`HistoryReportReader.pageFacts`). Nil when no attempt could prove one account.
+    /// own table (`HistoryReportReader.pageFacts`) so there is exactly one pricing path — a second
+    /// `EstimatedValueEngine` could load a different table and let the window and the popover
+    /// disagree about a dollar. Nil when no attempt could prove one account.
     public func historyPageFacts(from start: Date, until end: Date,
                                  calendar: Calendar = .current) async -> HistoryPageFacts? {
         await HistoryReportReader(store: store, valueEngine: valueEngine)
             .pageFacts(from: start, until: end, calendar: calendar)
     }
 
+    /// The loaded pricing table's `version` / `updated`, for the diagnostics bundle (STEP_91).
+    /// Pass-through to the owned `EstimatedValueEngine` so callers keep a single attribution
+    /// dependency, exactly as `localValuePerMin` does.
     public func pricingTableStamp() async -> (version: String, updated: String)? {
         await valueEngine.tableStamp()
     }
 
     /// Today's local report for `tool` (STEP_177 — REV-92 / Baseline §15.2): the bounded
     /// `[startOfDay(now), now)` read, grouped project × per-event model, priced through this
-    /// engine's own pricing engine — the same one-pricing-path argument as `historyReport`.
+    /// engine's own pricing engine — the same one-pricing-path argument as `historyPageFacts`.
     /// **Throws** on a store failure so the caller can keep its last good report and say so,
     /// rather than rendering a failed read as "no local activity observed today".
     public func dailyReport(for tool: Tool, now: Date = Date(),

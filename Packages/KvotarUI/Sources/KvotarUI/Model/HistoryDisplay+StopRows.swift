@@ -11,8 +11,7 @@ extension HistoryDisplay {
     /// otherwise; one that never closed says `limit spent · continued on usage credits` where credit
     /// spending rose, else `limit spent · usage credits were available`. A row
     /// whose closing had begun before Kvotar saw access open reads `already under way at 9:05 am`
-    /// in place of the time. An old notification row keeps its REV-73 grammar: `locked out 3h 25m`,
-    /// or `—`, the window and the duration dropping out together.
+    /// in place of the time.
     static func blockRow(_ block: HistoryReport.LimitBlock) -> LabeledRow {
         var parts = [Fmt.monthDay(block.firedAt)]
         if let grain = blockGrain(block) { parts.append(grain) }
@@ -35,9 +34,6 @@ extension HistoryDisplay {
     }
 
     static func blockValue(_ block: HistoryReport.LimitBlock) -> String {
-        guard block.isRecorded else {
-            return block.lockoutSeconds.map { "locked out \(Fmt.span(seconds: $0))" } ?? "—"
-        }
         if block.continuedOnCredits { return block.creditsRose ? continuedOnCreditsValue : creditsAvailableValue }
         if block.isStillClosed { return stillClosedValue }
         if let seconds = block.closedSeconds { return "closed about \(Fmt.span(seconds: seconds))" }

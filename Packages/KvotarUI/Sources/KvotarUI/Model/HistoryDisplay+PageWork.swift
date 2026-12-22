@@ -26,7 +26,7 @@ extension HistoryDisplay {
             // Per cell too: a tool whose work no rate priced shows no value, never `$0.00`.
             rows.append(row(pageValueLabel) { work, _ in
                 guard work.value > 0 else { return .empty }
-                return Cell([Line(recapDollars(work.value), .figure), Line(valueSmallLine, .small)])
+                return Cell([Line(wholeDollars(work.value), .figure), Line(valueSmallLine, .small)])
             })
         }
         let days = row(pageActiveDaysLabel) { work, s in activeDaysCell(work, s, period: period, dates: dates) }
@@ -248,7 +248,7 @@ extension HistoryDisplay {
 
     /// Whole dollars at the page's scale (`$129`, `$1,204`), cents below ten dollars (`$4.20`) where
     /// rounding would erase the figure. Est. token value is USD by definition (§6.1).
-    static func recapDollars(_ value: Double) -> String {
+    static func wholeDollars(_ value: Double) -> String {
         guard value >= 10 else { return Fmt.dollarValue(value) }
         let f = NumberFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")

@@ -488,7 +488,7 @@ extension HistoryLimitFacts {
             guard isRead, let recordedFrom,
                   TimeInterval(recordedFrom) < end.timeIntervalSince1970 else { return nil }
             let counted = HistoryReportReader.recordedBlocks(stops: stops, runs: runs, from: start, until: end)
-                .filter { $0.isRecorded && !$0.closings.isEmpty }
+                .filter { !$0.closings.isEmpty }
             let lengths = counted.map(\.closedSeconds)
             return Closed(
                 stops: counted.count, lastAt: counted.map(\.lastAt).max(),
