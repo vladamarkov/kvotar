@@ -289,7 +289,8 @@ extension PlanCheckDisplay {
     static func neighbourEnds(_ plans: PlanCheckPlans, marks: [PlanCheckCompareSheet.Mark])
         -> (smaller: String?, larger: String?, names: [String]) {
         let result = plans.result
-        guard let table = plans.table, let row = result.plan.row,
+        // Codex only (R8): a Claude plan without a current ratio keeps the marks' own fallback.
+        guard result.tool == .codex, let table = plans.table, let row = result.plan.row,
               result.plan.pending == nil, result.plan.contested == nil else { return (nil, nil, []) }
         let company = result.payer.value == .company
         var names: [String] = []
@@ -466,8 +467,9 @@ extension PlanCheckDisplay {
         var lines: [String] = []
         var title: String
         var lead: String?
-        // Facts the lead already says, kept out of Details.
-        var said: (capped: Bool, rescued: Bool, open: Bool) = (false, false, false)
+        // The facts the lead already says, kept out of Details: every cap or every reset where the
+        // lead counts them on each limit, one open-week fact where it names that one.
+        var said: (PlanComparison.Unknown) -> Bool = { _ in false }
         switch c.outcome {
         case .tooSmall(let limit, let weeks, let worst):
             // The current plan selected: say which of its limits was too small.
@@ -489,8 +491,9 @@ extension PlanCheckDisplay {
             title = "Kvotar can’t tell whether this would be enough."
             if let minimum, let s = minimum.share {
                 // The figure first: the recorded minimum on the selected allowance.
-                let use = s.estimated ? "Estimated \(minimum.limit.model ?? limitName(minimum.limit)) use"
-                    : "\(minimum.limit.model ?? limitTitle(minimum.limit)) use"
+                let name = causeName(minimum.limit, in: c)
+                let use = s.estimated ? "Estimated \(name) use"
+                    : "\(name.prefix(1).uppercased() + name.dropFirst()) use"
                 // Demand is unknown, so the figure is a minimum: `at least 73%`; a bound already
                 // written as one reads `over 100%` or `under 0.1%`.
                 var figure = shareText(s).replacingOccurrences(of: "≥", with: "")
@@ -521,41 +524,72 @@ extension PlanCheckDisplay {
         let gaps = c.unknowns.compactMap { u -> PlanCheckLimit? in if case .gaps(let l, _) = u { l } else { nil } }
         let gapLine = gapsLine(c, limits: gaps)
         var saidGaps = false
-        var constraint: String?
+        // A partial fit: what keeps the whole plan from fitting stays under the title, direct
+        // contrary evidence first (use past or near the allowance, a reset that kept a limit
+        // open, disruption reported), then a limit not compared, then missing or uncertain weeks.
+        var constraint: (rank: Int, line: String)?
+        func consider(_ rank: Int?, _ line: String) {
+            guard let rank, rank < (constraint?.rank ?? .max) else { return }
+            constraint = (rank, line)
+        }
         for unknown in c.unknowns {
             if tooSmall, !reversesTooSmall(unknown) { continue }
-            switch unknown {
-            case .capped where said.capped, .rescued where said.rescued,
-                 .openWeek where said.open, .openWeekRescued where said.open: continue
-            default: break
-            }
+            if said(unknown) { continue }
             if case .gaps = unknown, let gapLine {
-                if !saidGaps, !outcomeHasNoFigures { lines.append(gapLine) }
+                if !saidGaps, !outcomeHasNoFigures {
+                    lines.append(gapLine)
+                    consider(fitRank(unknown), gapLine)
+                }
                 saidGaps = true
                 continue
             }
             if let line = unknownLine(unknown, c: c, targetName: targetName, outcomeHasNoFigures: outcomeHasNoFigures) {
                 lines.append(line)
-                // A partial fit: the first limit it leaves uncompared stays under the title.
-                switch unknown {
-                case .noRatio, .modelLimit, .notRead, .creditOnlyModel, .notWatched:
-                    if constraint == nil { constraint = line }
-                default: break
-                }
+                consider(fitRank(unknown), line)
             }
         }
-        if case .fits = c.outcome, !c.fitsEveryLimit, let constraint { lead = constraint }
+        if case .fits = c.outcome, !c.fitsEveryLimit, let constraint { lead = constraint.line }
         if lead == nil { lead = lines.first }
         var details: [String] = []
         for line in lines where line != lead && !details.contains(line) { details.append(line) }
         return Verdict(title: title, lead: lead, details: details, summary: lines.contains(where: { $0 == lead }) ? lines : [lead].compactMap { $0 } + lines)
     }
 
+    /// What keeps a fit from being a whole-plan fit, by how directly it contradicts it: 0 direct
+    /// evidence, 1 a limit or price not compared, 2 weeks missing or uncertain; nil for a fact that
+    /// doesn't keep the plan from fitting.
+    static func fitRank(_ u: PlanComparison.Unknown) -> Int? {
+        switch u {
+        case .openWeekExceeded, .openWeek, .currentExceeded, .openWeekNearlyFull, .openWeekRescued,
+             .rescued, .disruptionReported:
+            return 0
+        case .planChanging, .noRatio, .modelLimit, .notRead, .creditOnlyModel, .notWatched:
+            return 1
+        case .gaps, .assumedPlan, .upperBoundUnknown:
+            return 2
+        default:
+            return nil
+        }
+    }
+
+    /// A limit as the cause line and the figure-first title name it: a model alone (`Fable`),
+    /// with its window where the model has more than one limit on record (`m 5-hour`,
+    /// `m weekly`); an account limit by its window (`weekly`).
+    static func causeName(_ l: PlanCheckLimit, in c: PlanComparison.Result) -> String {
+        guard let model = l.model else { return limitName(l) }
+        let meters = Set(c.weeks.map(\.limit).filter { $0.model == model })
+        guard meters.count > 1 else { return model }
+        if l.isWeekly { return "\(model) weekly" }
+        if l.isFiveHour { return "\(model) 5-hour" }
+        return "\(model) " + (DisplayFormatter.windowGrain(seconds: l.seconds)?.lowercased() ?? "limit")
+    }
+
     /// Why demand is unknown, said on the limits it happened to, each with its own count: `Fable
     /// hit its limit in 2 weeks, so actual demand is unknown.` A full limit first, then a reset
-    /// that kept a limit open, then the open week; else the recorded figure is only a minimum.
+    /// that kept a limit open (a saved reset and a window cut short counted apart), then the open
+    /// week; else the recorded figure is only a minimum. With it, the facts it says.
     static func demandCause(_ c: PlanComparison.Result, minimum: PlanComparison.Week?)
-        -> (String?, (capped: Bool, rescued: Bool, open: Bool)) {
+        -> (String?, (PlanComparison.Unknown) -> Bool) {
         func weeks(_ k: Int) -> String { k == 1 ? "1 week" : "\(k) weeks" }
         func order(_ limits: [PlanCheckLimit]) -> [PlanCheckLimit] {
             var seen: [PlanCheckLimit] = []
@@ -566,40 +600,48 @@ extension PlanCheckDisplay {
         func count(_ list: [PlanComparison.Week], _ l: PlanCheckLimit) -> Int {
             Set(list.filter { $0.limit == l }.map(\.period)).count
         }
+        func sentence(_ parts: [String], _ end: String) -> String {
+            let line = parts.joined(separator: " and ") + end
+            return line.prefix(1).uppercased() + line.dropFirst()
+        }
         let capped = c.weeks.filter(\.capped)
         if !capped.isEmpty {
             let parts = order(capped.map(\.limit)).map { l -> String in
                 let k = count(capped, l)
-                if let model = l.model { return "\(model) hit its limit in \(weeks(k))" }
+                if l.model != nil { return "\(causeName(l, in: c)) hit its limit in \(weeks(k))" }
                 return "your \(limitName(l)) limit was full in \(weeks(k))"
             }
-            let line = parts.joined(separator: " and ") + ", so actual demand is unknown."
-            return (line.prefix(1).uppercased() + line.dropFirst(), (true, false, false))
+            return (sentence(parts, ", so actual demand is unknown."),
+                    { if case .capped = $0 { return true } else { return false } })
         }
         let rescued = c.weeks.filter { $0.rescued && !$0.capped }
         if !rescued.isEmpty {
             let parts = order(rescued.map(\.limit)).map { l -> String in
-                let mine = rescued.filter { $0.limit == l }
-                let k = count(rescued, l)
-                let name = l.model.map { "\($0) limit" } ?? "\(limitName(l)) limit"
-                // A Codex window that ended early under pressure proves no saved reset (ruling 23c).
-                return mine.allSatisfy(\.period.endedEarly)
-                    ? "your \(name)’s window was reset early in \(weeks(k))"
-                    : "a saved reset kept your \(name) open in \(weeks(k))"
+                let name = l.model != nil ? "\(causeName(l, in: c)) limit" : "\(limitName(l)) limit"
+                // A Codex window that ended early under pressure proves no saved reset (ruling
+                // 23c): the two kinds are counted apart.
+                let early = count(rescued.filter(\.period.endedEarly), l)
+                let saved = count(rescued.filter { !$0.period.endedEarly }, l)
+                switch (saved, early) {
+                case (0, _): return "your \(name)’s window was reset early in \(weeks(early))"
+                case (_, 0): return "a saved reset kept your \(name) open in \(weeks(saved))"
+                default:
+                    return "a saved reset kept your \(name) open in \(weeks(saved)) and its window was reset early in \(weeks(early))"
+                }
             }
-            let line = parts.joined(separator: " and ") + ", so how much more you’d have used isn’t known."
-            return (line.prefix(1).uppercased() + line.dropFirst(), (false, true, false))
+            return (sentence(parts, ", so how much more you’d have used isn’t known."),
+                    { if case .rescued = $0 { return true } else { return false } })
         }
         for u in c.unknowns {
             if case .openWeek(let l) = u {
-                return ("Your \(limitName(l)) limit already reached 100% this week, so actual demand is unknown.", (false, false, true))
+                return ("Your \(limitName(l)) limit already reached 100% this week, so actual demand is unknown.", { $0 == u })
             }
             if case .openWeekRescued(let l) = u {
-                return ("This week a saved reset already refilled your \(limitName(l)) limit, so actual demand is unknown.", (false, false, true))
+                return ("This week a saved reset already refilled your \(limitName(l)) limit, so actual demand is unknown.", { $0 == u })
             }
         }
-        guard minimum != nil else { return (nil, (false, false, false)) }
-        return ("Use beyond what Kvotar recorded isn’t known.", (false, false, false))
+        guard minimum != nil else { return (nil, { _ in false }) }
+        return ("Use beyond what Kvotar recorded isn’t known.", { _ in false })
     }
 
     /// Whether an unknown could turn "too small" into enough: only an unsettled plan, or a
