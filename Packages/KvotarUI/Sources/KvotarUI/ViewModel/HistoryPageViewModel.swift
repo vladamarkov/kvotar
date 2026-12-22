@@ -46,9 +46,9 @@ public final class HistoryPageViewModel: ObservableObject {
         self.load = load
     }
 
-    /// Preview and picture seam: a page on screen, no loader.
-    public init(page: HistoryPage) {
-        self.load = { _ in nil }
+    /// Preview and picture seam: a page already on screen.
+    public init(page: HistoryPage, load: @escaping (HistoryPeriod) async -> HistoryPage? = { _ in nil }) {
+        self.load = load
         self.page = page
         self.target = page.period
     }
