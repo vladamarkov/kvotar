@@ -184,6 +184,99 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         .init(source: .menuBarItem, frame: CGRect(x: x, y: screen.maxY + 4, width: 60, height: 24), screen: screen)
     }
 
+    // MARK: Its size (ruling 31, item 58)
+
+    /// A controller with its own saved-frame name and defaults, so neither the app's saved size
+    /// nor another test's is read or written; removed again at the end of the test.
+    private func sized(screen: CGRect, remembered: CGSize? = nil, flagged: Bool = false)
+        -> (PlanCheckWindowController, (Bool) -> Void) {
+        let name = "Kvotar.PlanCheck.test-\(UUID().uuidString)"
+        let suite = "kvotar-plan-check-window-test-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        if flagged { defaults.set(true, forKey: PlanCheckWindowController.tallerDefaultKey) }
+        if let remembered {
+            // What AppKit saves for a window of that content size: a titled window's frame.
+            let frame = NSWindow.frameRect(forContentRect: CGRect(origin: CGPoint(x: 100, y: 100), size: remembered),
+                                           styleMask: [.titled, .closable, .miniaturizable, .resizable])
+            UserDefaults.standard.set("\(Int(frame.minX)) \(Int(frame.minY)) \(Int(frame.width)) \(Int(frame.height)) 0 0 \(Int(screen.width)) \(Int(screen.height)) ",
+                                      forKey: "NSWindow Frame \(name)")
+        }
+        addTeardownBlock {
+            UserDefaults.standard.removeObject(forKey: "NSWindow Frame \(name)")
+            UserDefaults().removePersistentDomain(forName: suite)
+        }
+        let vm = PlanCheckViewModel(tools: [.claude], load: { _, _ in throw CancellationError() },
+                                    save: { _, _, _ in }, copy: { _ in true })
+        let refresher = PlanCheckRefresher()
+        refresher.attach(vm)
+        var open = false
+        let controller = PlanCheckWindowController(
+            viewModel: vm, refresher: refresher, present: { _ in open = true }, isOpen: { _ in open },
+            screens: { PlanCheckPlacement.Screens(main: screen, all: [screen]) },
+            autosaveName: name, defaults: defaults)
+        return (controller, { open = $0 })
+    }
+
+    private func contentSize(_ window: NSWindow) -> CGSize {
+        window.contentRect(forFrameRect: window.frame).size
+    }
+
+    /// A11: the first open is 640 × 740, both where the content view is made and where the
+    /// window is sized; never taller than a short display.
+    func testTheWindowOpens740Tall() throws {
+        XCTAssertEqual(PlanCheckWindowController.contentSize, NSSize(width: 640, height: 740))
+        let (controller, _) = sized(screen: laptop)
+        controller.show(tool: .claude)
+        let window = try XCTUnwrap(controller.windowForTesting)
+        XCTAssertEqual(contentSize(window), CGSize(width: 640, height: 740))
+        let container = try XCTUnwrap(window.contentViewController?.view)
+        XCTAssertEqual(container.frame.size, CGSize(width: 640, height: 740))
+        window.close()
+
+        let short = CGRect(x: 0, y: 0, width: 1280, height: 600)
+        let (low, _) = sized(screen: short)
+        low.show(tool: .claude)
+        let lowWindow = try XCTUnwrap(low.windowForTesting)
+        XCTAssertLessThanOrEqual(lowWindow.frame.height, short.height, "capped by the display")
+        XCTAssertGreaterThanOrEqual(lowWindow.frame.minY, short.minY)
+        lowWindow.close()
+    }
+
+    /// M5: once after the update, a remembered 640 × 660 becomes 640 × 740; a remembered taller or
+    /// wider size is the user's and stays; after the once, 640 × 660 chosen again is kept.
+    func testARememberedOldDefaultBecomesTallerOnce() throws {
+        let (old, _) = sized(screen: second, remembered: CGSize(width: 640, height: 660))
+        old.show(tool: .claude)
+        XCTAssertEqual(contentSize(try XCTUnwrap(old.windowForTesting)), CGSize(width: 640, height: 740))
+        old.windowForTesting?.close()
+
+        for kept in [CGSize(width: 640, height: 900), CGSize(width: 820, height: 660), CGSize(width: 600, height: 500)] {
+            let (controller, _) = sized(screen: second, remembered: kept)
+            controller.show(tool: .claude)
+            XCTAssertEqual(contentSize(try XCTUnwrap(controller.windowForTesting)), kept, "\(kept)")
+            controller.windowForTesting?.close()
+        }
+
+        let (after, _) = sized(screen: second, remembered: CGSize(width: 640, height: 660), flagged: true)
+        after.show(tool: .claude)
+        XCTAssertEqual(contentSize(try XCTUnwrap(after.windowForTesting)), CGSize(width: 640, height: 660),
+                       "only once: the user's own 660 later is kept")
+        after.windowForTesting?.close()
+    }
+
+    /// A resize is kept when the window is closed and opened again.
+    func testReopeningKeepsAResize() throws {
+        let (controller, setOpen) = sized(screen: second)
+        controller.show(tool: .claude)
+        let window = try XCTUnwrap(controller.windowForTesting)
+        window.setContentSize(NSSize(width: 700, height: 660))
+        window.close()
+        setOpen(false)
+        controller.show(tool: .claude)
+        XCTAssertEqual(contentSize(window), CGSize(width: 700, height: 660))
+        window.close()
+    }
+
     /// A window that was moved and resized, then closed, opens under the item again, the size kept.
     func testAClosedWindowOpensUnderTheItemWithItsSize() throws {
         let (controller, setOpen) = placed(screens: { [self.laptop, self.second] })
