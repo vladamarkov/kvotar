@@ -47,8 +47,6 @@ extension HistoryDisplay {
     static let continuedOnCreditsValue = "limit spent · continued on usage credits"
     /// Access stayed open but no credit spending rose (ruling 29 d).
     static let creditsAvailableValue = "limit spent · usage credits were available"
-    /// The consequence card's figure while the latest block is still closed and no length is known.
-    static let stillClosedFigure = "Still closed"
     static let stillClosedValue = "still closed"
     static let lengthUnknownValue = "length unknown"
 }

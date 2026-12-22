@@ -2082,15 +2082,10 @@ final class PollCoordinator {
         await attribution?.pricingTableStamp() ?? nil
     }
 
-    /// The History window's payload (STEP_109), through the attribution engine so it prices with
-    /// the same table the popover does. `nil` when there is no store — the window then says so.
-    func historyReport() async -> HistoryReport? {
-        await readHistory { [attribution] in await attribution?.historyReport() }
-    }
-
-    /// The History page for `period` (docs/spec/history-v2.md, "The page"), ending now: both
-    /// tools' facts read for one account each, with one `now` and the current calendar, under the
-    /// same owner-pass wait and account checks as `historyReport`. `nil` with no store, or when no
+    /// The History page for `period` (docs/spec/history.md, "The page"), ending now: both tools'
+    /// facts read for one account each, with one `now` and the current calendar, through the
+    /// attribution engine so it prices with the same table the popover does, under the owner-pass
+    /// wait and account checks of `readHistory`. `nil` with no store, or when no
     /// attempt could read one account per tool; the window then keeps what it shows.
     func historyPage(period: HistoryPeriod) async -> HistoryPage? {
         await historyPage(pick: { period })

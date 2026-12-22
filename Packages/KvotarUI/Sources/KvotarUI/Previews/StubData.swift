@@ -103,7 +103,10 @@ enum Stub {
             projects: projectRows,
             projectsCard: ExplanationRegistry.card(.byProject, tool: tool),
             moreCount: moreCount,
-            overflow: moreCount > 0 ? .opensHistory(label: "\(moreCount) more projects") : nil,
+            overflow: moreCount > 0
+                ? .expands(label: "\(moreCount) more projects",
+                           hidden: hiddenProjects(total: tokenCount(tokens), count: moreCount))
+                : nil,
             valueRows: [LabeledRow(label: "Today", value: rows[0]),
                         LabeledRow(label: "7-day", value: rows[1]),
                         LabeledRow(label: "30-day", value: rows[2])],
@@ -151,6 +154,16 @@ enum Stub {
                 models: [LocalActivitySection.ModelRow(
                     name: models.1, tokens: Fmt.tokens(Int(Double(total) * share2)))]),
         ]
+    }
+
+    /// The rows `N more projects` opens in place: the 30 % `defaultProjects` leaves, in equal parts.
+    static func hiddenProjects(total: Int, count: Int) -> [LocalActivitySection.ProjectRow] {
+        (0..<count).map { i in
+            let tokens = Fmt.tokens(Int(Double(total) * 0.30 / Double(count)))
+            return LocalActivitySection.ProjectRow(
+                name: "side-project-\(i + 1)", fullName: "/Users/v/code/side-project-\(i + 1)",
+                tokens: tokens, isMostRecent: false, models: [])
+        }
     }
 
     /// The three non-populated local states.

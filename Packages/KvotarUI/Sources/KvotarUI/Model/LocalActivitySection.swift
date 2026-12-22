@@ -153,15 +153,14 @@ public struct LocalActivitySection: Sendable, Equatable {
         }
     }
 
-    /// `N more projects`: on `Today` the link to that day's History; on every other period it
-    /// expands the list in place, with the hidden rows already built here.
+    /// `N more projects`: expands the list in place, on every period, with the hidden rows already
+    /// built here.
     public enum Overflow: Sendable, Equatable {
-        case opensHistory(label: String)
         case expands(label: String, hidden: [ProjectRow])
 
         public var label: String {
             switch self {
-            case .opensHistory(let label), .expands(let label, _): return label
+            case .expands(let label, _): return label
             }
         }
     }

@@ -38,10 +38,9 @@ extension HistoryDisplay {
     /// A model limit the provider gave no name, as its row calls it.
     static let unnamedModel = "Unnamed model"
 
-    /// The empty line of the window, for the period chosen: today's sentence with the period in
-    /// place of its number of days.
+    /// The empty line of the window, for the period chosen.
     public static func emptyReportMessage(for period: HistoryPeriod) -> String {
-        emptyReportMessage.replacingOccurrences(of: "\(HistoryReport.periodDays) days", with: period.label)
+        "No local Claude Code or Codex activity in the last \(period.label) yet."
     }
 
     // MARK: - The page

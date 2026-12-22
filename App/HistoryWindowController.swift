@@ -12,7 +12,7 @@ import KvotarUI
 /// brings it to the front. Flipping to `.regular` would grow a dock icon and an app menu on the
 /// first report, which changes the app's character for something that needs neither.
 ///
-/// It shows the History page (docs/spec/history-v2.md, "The page"), dark on every Mac. While open
+/// It shows the History page (docs/spec/history.md, "The page"), dark on every Mac. While open
 /// it holds the three periods' pages (`HistoryPageViewModel`): new rows make them stale and they
 /// are read again quietly, so a first-launch window fills in as the STEP_95 backfill sweep lands
 /// rows behind it. Closing drops them.
@@ -45,9 +45,9 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
 
     var windowForTesting: NSWindow? { window }
 
-    /// Opens the page on `30 days`. `destination` is kept for callers that still pass one and is
-    /// ignored: every open is the ordinary one (docs/spec/history-v2.md, "The period").
-    func show(destination: HistoryDestination? = nil) {
+    /// Opens the page on `30 days`: every open is the ordinary one (docs/spec/history.md,
+    /// "The period").
+    func show() {
         let window = self.window ?? makeWindow()
         self.window = window
         Self.keepMinimum(window)
@@ -60,11 +60,11 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     /// `History ›`. The footer first closes the active quota surface, popover or window: a
     /// transient popover, or a window, left behind a new key window is a stale sheet the user
     /// must dismiss separately (STEP_204). History keeps its own controller and is not routed by
-    /// the presenter (REV-99 §2.3a). A destination the popover still passes is not used.
+    /// the presenter (REV-99 §2.3a).
     func connect(menuItem: inout (() -> Void)?, popover: AppViewModel,
                  closeActiveSurface: @escaping () -> Void) {
         menuItem = { [weak self] in self?.show() }
-        popover.onOpenHistory = { [weak self] _ in
+        popover.onOpenHistory = { [weak self] in
             closeActiveSurface()
             self?.show()
         }
