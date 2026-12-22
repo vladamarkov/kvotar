@@ -151,6 +151,24 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
         try pngs.check(writingTo: outDir)
     }
 
+    /// The popover's footer as drawn: the word from the formatter and the view's one chevron,
+    /// `History ›`, light and dark.
+    func testThePopoverFooterDraws() throws {
+        let pngs = PlanCheckSnapshots.PNGs()
+        for dark in [false, true] {
+            let view = PopoverFooterView().environmentObject(AppViewModel()).frame(width: 340)
+            let hosting = NSHostingView(rootView: AnyView(view))
+            hosting.frame = NSRect(x: 0, y: 0, width: 340, height: 40)
+            let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = hosting
+            window.layoutIfNeeded()
+            pngs.encode(try PlanCheckSnapshots.settled(hosting), name: "popover-footer-\(dark ? "dark" : "light")")
+            window.contentView = nil
+        }
+        try pngs.check(writingTo: outDir)
+    }
+
     /// The switch moved and the page on screen is the old period's: dimmed, with the progress
     /// mark; and the first read, before any page.
     func testLoadingStatesDraw() throws {
