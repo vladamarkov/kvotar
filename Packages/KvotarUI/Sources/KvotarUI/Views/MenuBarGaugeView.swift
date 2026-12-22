@@ -47,35 +47,26 @@ private enum GaugeInk {
     static let track = Color.primary.opacity(0.18)
     /// The blocked track: faint, so the red outline carries the state.
     static let faintTrack = Color.primary.opacity(0.08)
-    static let noWindow = Theme.menuBarStatus(.neutral)
 
-    static func outline(_ frame: MenuBarGauge.Frame) -> Color {
-        switch frame {
-        case .plain:     return Color.clear
-        case .blocked:   return Theme.menuBarStatus(.red)
-        case .noWindow:  return noWindow
-        case .noReading: return Color.secondary
+    /// The colour of an ink the formatter chose (`MenuBarGauge.outlineInk`, `wordInk`).
+    static func color(_ ink: MenuBarGauge.Ink) -> Color {
+        switch ink {
+        case .clear: return Color.clear
+        case .ink:   return Color.primary
+        case .grey:  return Color.secondary
+        case .amber: return Theme.menuBarStatus(.amber)
+        case .red:   return Theme.menuBarStatus(.red)
         }
     }
+
+    static func outline(_ gauge: MenuBarGauge) -> Color { color(gauge.outlineInk) }
 
     static func outlineStyle(_ frame: MenuBarGauge.Frame, width: CGFloat) -> StrokeStyle {
         frame == .noReading ? StrokeStyle(lineWidth: width, dash: [1.5, 1.5])
                             : StrokeStyle(lineWidth: width)
     }
 
-    static func word(_ gauge: MenuBarGauge) -> Color {
-        switch gauge.frame {
-        case .noWindow:  return noWindow
-        case .noReading: return Color.secondary
-        case .plain, .blocked:
-            switch gauge.wordTone {
-            case .calm:     return Color.primary
-            case .ahead:    return Theme.menuBarStatus(.amber)
-            case .critical: return Theme.menuBarStatus(.red)
-            case .stale:    return Color.secondary
-            }
-        }
-    }
+    static func word(_ gauge: MenuBarGauge) -> Color { color(gauge.wordInk) }
 }
 
 /// The tool prefix, `CL` / `CX`, in ordinary ink and in a column as wide as the wider of the two,
@@ -214,11 +205,11 @@ private struct PaceBar: View {
         case .blocked:
             Capsule()
                 .fill(GaugeInk.faintTrack)
-                .overlay(Capsule().strokeBorder(GaugeInk.outline(.blocked), lineWidth: 1))
+                .overlay(Capsule().strokeBorder(GaugeInk.outline(gauge), lineWidth: 1))
                 .frame(width: width, height: height)
         case .noWindow, .noReading:
             Capsule()
-                .strokeBorder(GaugeInk.outline(gauge.frame),
+                .strokeBorder(GaugeInk.outline(gauge),
                               style: GaugeInk.outlineStyle(gauge.frame, width: 1))
                 .frame(width: width, height: height)
         }
@@ -290,8 +281,8 @@ private struct PaceRing: View {
                     .rotationEffect(.degrees(-90))
             }
         case .blocked, .noWindow, .noReading:
-            // The outer band, outlined on both edges: red when spent, blue with no window,
-            // dashed grey with no reading.
+            // The outer band, outlined on both edges: red when spent, solid ink with no window,
+            // dashed grey with no reading; a warning on a placeholder in its tier colour.
             if gauge.frame == .blocked {
                 Circle()
                     .inset(by: Self.outerInset)
@@ -299,11 +290,11 @@ private struct PaceRing: View {
             }
             Circle()
                 .inset(by: 0.5)
-                .stroke(GaugeInk.outline(gauge.frame),
+                .stroke(GaugeInk.outline(gauge),
                         style: GaugeInk.outlineStyle(gauge.frame, width: 1))
             Circle()
                 .inset(by: Self.outerWidth - 0.5)
-                .stroke(GaugeInk.outline(gauge.frame),
+                .stroke(GaugeInk.outline(gauge),
                         style: GaugeInk.outlineStyle(gauge.frame, width: 1))
         }
     }

@@ -29,7 +29,8 @@ the system permission prompt its context.
   cannot survive the macOS permission dialog.
 - A screen to pick a menu-bar mode: the default is already right and comes from what was detected.
 - A feature grid: it repeats screens 3 to 5.
-- Teaching `⚠wk` or `est` on screen 3: four variants stop being calm; hover cards cover them.
+- Teaching `⚠wk` on screen 3: four variants stop being calm; hover cards cover them. (The menu
+  bar no longer draws `est` at all.)
 - An "AI intelligence" style tagline: a category claim with no noun.
 - A Settings window for the four notification switches: they live in the right-click menu instead.
 - Reopening this window as the only way to change a notification switch: five screens to flip one
@@ -92,7 +93,7 @@ All copy lives in `OnboardingView.swift`, one view per screen. It is quoted here
   - *Local only. Your prompts and code never leave this Mac.*
 - Buttons: **Skip** · **Continue**
 
-The headline is the user's own question; its two halves are the green and amber that screen 3
+The headline is the user's own question; its two halves are the plain and amber that screen 3
 names.
 
 ### Screen 2 — Found (`OnboardingFoundScreen`)
@@ -100,11 +101,19 @@ names.
 - Headline: **It's already working.**
 - Support: *No sign-in, no keys. Kvotar reads what your CLI tools already know.*
 - One row per **detected** tool (`OnboardingToolRow`): status dot, the tool's name in its accent
-  colour (*Claude Code*, *Codex*), the plan badge once the first poll has landed, *found*, then
-  either the live line (`86% left · resets in 2h 17m`, built from the menu-bar percentage and the
-  header's reset line) or *Reading your quota…* until the first poll lands. On the right, the tool's
-  real menu-bar string as a pill (`CX ––` while waiting), drawn through
-  `DisplayFormatter.menuBarRender`.
+  colour (*Claude Code*, *Codex*), the plan badge once the first poll has landed, *found*, then the
+  detail line, which follows the row's reading kind (`DisplayFormatter.onboardingDetail`):
+  - the row is loading → *Reading your quota…*;
+  - a live percentage after a successful poll → the live line (`86% left · resets in 2h 17m`,
+    built from the menu-bar percentage and the header's reset line);
+  - a placeholder (`—`, `––`), a charging row, a restored reading before the first success, a
+    cached reading after a later poll failed, or a historical Claude reading → no detail line: the
+    grey value is the last known one, not what is left now (`AppViewModel.onboardingDetail`). Never `— left`, `–– left` or `€ left`, and never *Reading your quota…* for ever
+    after a poll that came back with no percentage or failed.
+
+  On the right, the tool's actual menu-bar row as a pill, whatever its first poll did: the loading
+  row `CX …` while waiting, a failed first poll's `CX ––`, a restored block such as a red `CL 0%`.
+  Drawn through `DisplayFormatter.menuBarRender`. (tests `MenuBarInkTests`)
 - Footer: *Found from the sign-ins your tools already have. Sign in to a tool later and it appears on
   its own.*
 - **Empty state** (only reachable by hand, neither tool detected): headline **Nothing found yet.**,
@@ -120,9 +129,10 @@ it arrives. An undetected tool has no row.
 - Support: *The answer lives in the menu bar. Three slots, always in the same place.*
 - A strip showing the real status item for both tools (`CL` over `CX`) beside neighbouring system
   glyphs. Each tool shows its live value once polled, otherwise the fixture `CL 86% ↻2h17m` /
-  `CX 93% ↻7d` with green dots.
+  `CX 93% ↻7d` with healthy dots, which the menu bar draws in its own ink.
 - Three cards:
-  - **Will I make it?** — *Green: on pace to reset. Amber: at this pace, not. Red: out.*
+  - **Will I make it?** — *Plain: on pace to reset. Amber: at this pace, not. Red: nearly out, or
+    out.* (`DisplayFormatter.onboardingPaceCardText`)
   - **How much is left** — *Claude on top, Codex below. The number is % of quota left.*
   - **Until it resets** — *The clock you are racing. Hours for the session, days for the week.*
 - An amber strip with `CL 14% ◔~40m` and *When you're burning fast, the last slot switches to

@@ -174,14 +174,14 @@ final class DisplayFormatterV46Tests: XCTestCase {
         XCTAssertEqual(m.dot, .red)
     }
 
-    func testIdleAndNullWindowRenderTheEstForms() {
+    func testIdleAndNullWindowRenderThePlaceholders() {
         let idle = DisplayFormatter.toolMenuBar(tool: .claude, state: .idleFallback,
                                                 snapshot: nil, forecast: nil, now: now)
-        XCTAssertEqual(idle.fullString, "CL –– est")
+        XCTAssertEqual(idle.fullString, "CL ––")
         let null = DisplayFormatter.toolMenuBar(
             tool: .codex, state: .nullWindow,
             snapshot: snapshot(tool: .codex, used: nil), forecast: nil, now: now)
-        XCTAssertEqual(null.fullString, "CX —— est")
+        XCTAssertEqual(null.fullString, "CX —")
     }
 
     /// The utilization reaches the display untransformed apart from the D-97 subtraction. This

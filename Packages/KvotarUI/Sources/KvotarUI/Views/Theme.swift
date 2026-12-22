@@ -177,14 +177,18 @@ enum Theme {
     // (and opaque under reduced transparency), and the system colours adapt to both — the
     // popover palette is tuned for an opaque card. Never `isTemplate`-tint these.
 
-    /// Status-dot colour in the menu bar (matches the pre-v4.6 status-item dot mapping).
+    /// Status-dot colour in the menu bar. **Colour is for amber and red only**: a healthy row
+    /// and a row with no window open are drawn in the menu bar's own ink, like the `CL` / `CX`
+    /// beside them, so "all fine" is the plain bar. Grey is a cached or missing reading, drawn
+    /// as a hollow ring by the Text row. The popover keeps green and blue (`status`), and so do
+    /// the semantic dots: only the menu bar's drawing changes.
     static func menuBarStatus(_ dot: StatusDot) -> Color {
         switch dot {
-        case .green:   return Color(nsColor: .systemGreen)
+        case .green:   return Color.primary
         case .amber:   return Color(nsColor: .systemOrange)
         case .red:     return Color(nsColor: .systemRed)
         case .grey:    return Color(nsColor: .secondaryLabelColor)
-        case .neutral: return Color(nsColor: .systemBlue)
+        case .neutral: return Color.primary
         }
     }
 
