@@ -168,6 +168,8 @@ public enum HistoryReport {
         }
     }
 
-    /// The 30-day period of the popover's `30-day` row and of History's default period.
+    /// Thirty days back from now: the stop-record tests and the opt-in live diagnostics read this
+    /// far. No screen reads it: the History page's periods are `HistoryPeriod`'s, and Plan Check's
+    /// is `PlanCheckRules.periodDays`.
     public static let periodDays = 30
 }

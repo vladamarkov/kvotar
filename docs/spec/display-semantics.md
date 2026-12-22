@@ -67,8 +67,8 @@ whole percent. Utilization (the used percent) is defined in [quota readings](quo
   or past 100 % used the bar is empty and the number reads `0%`; the state colour (red) carries
   "over". There is no overflow stripe. (`DisplayFormatter.header`: `progress`)
 - **A used figure appears only where the string itself says *used*** — the bridge line, pace
-  statements, anatomy threshold rows, the History chart and one notification average. The table
-  lists every case.
+  statements, anatomy threshold rows, the History page's readings and one notification average.
+  The table lists every case.
 
 Why: "how much is left?" is the question the menu bar exists to answer without arithmetic. A number
 falling toward zero reads as a fuel gauge. OpenAI's own menu already reads remaining, so a used

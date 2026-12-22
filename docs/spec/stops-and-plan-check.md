@@ -210,11 +210,12 @@ History's weekly fold reads the secondary rows beside `quota_series`
 
 ### Old rows and an older build
 
-- **An account's record starts with its first run; blocks before it come from notification rows.**
-  No old row is copied in and there is no cutover setting. Every `notification_events` row a build
-  with runs writes carries `beside_runs` = 1; History is to show an `over_quota` row only when the
-  mark is empty ([notifications](notifications.md)). So rows from before the update, and from an
-  older build used later, still show, and a block is never counted twice.
+- **An account's record starts with its first run.** No old row is copied in and there is no
+  cutover setting. Every `notification_events` row a build with runs writes carries
+  `beside_runs` = 1 ([notifications](notifications.md)). The old History modes showed an
+  `over_quota` row only when the mark was empty, so blocks from before the update, and from an
+  older build used later, showed there. The one-page History window reads no notification row:
+  its stops come from the runs alone, so a block before the first run is not shown.
 - **Going back to an older build** leaves the runs alone. It adds none, so the time is a gap.
 - **An end of the saved resets or of the monthly units counts only when its time is the run's own**
   first or last reading. An older build extends a run by column name and leaves both columns as
@@ -422,9 +423,11 @@ early look under What it feeds is Part B's. The rules each import follows are un
   quota mode; the one-page window counts them as earlier readings,
   [History](history.md#one-record-many-dates)), so a new install shows earlier windows, and they
   join Kvotar's own older readings in the plan check's
-  [early look](#the-first-weeks-and-thin-records). Kvotar's own
-  windows never change: a past reading joins one only where the fold would have joined it, and
-  the rest are folded into past windows of their own. The old Explore quota mode marked a window
+  [early look](#the-first-weeks-and-thin-records). A past reading joins one of Kvotar's own
+  windows only where the fold would have joined it, and the rest are folded into past windows of
+  their own. Joining can raise that window's peak and give it a hit: a week Kvotar saw at 62 %
+  reads 100 % where a past reading in it did (`HistoryLimitWindowsTests.testAnEarlierHitAndAnEarlierQuietWeekAreTwoFinishedWeeks`).
+  It never adds a stop. The old Explore quota mode marked a window
   from Codex's logs `From Codex's own records`; the one-page window has no window detail to mark.
 - **Past readings come only from hours the developer was working,** or had the desktop app open.
   An idle stretch has none. A

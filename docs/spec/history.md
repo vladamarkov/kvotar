@@ -210,8 +210,10 @@ Every string of the page comes typed from the display model (`HistoryPage`, buil
   `holdsLocalRead`; tests `PollCoordinatorClaudeAccountTests.testFirstAccountShowsLoadingWhileThePassRuns`,
   `testTheHistoryPageReadsAgainAcrossAPassAndStopsWhenCancelled`)
 - **Two horizons, never equated.** Local token records are permanent and backfilled
-  ([local usage](local-usage.md)); limit records start when Kvotar began watching. *Coverage* says
-  where each starts.
+  ([local usage](local-usage.md)). Kvotar's own limit readings and its access records start when
+  it began watching; weekly readings a tool kept from before then can start the weekly record
+  earlier and show a week at 100 %, never a stop (*One record, many dates*). *Coverage* says where
+  each starts.
 - **Only the live account's history is shown.** A remembered account's history is kept and shown
   nowhere; the `Changes` row dates the switch (*Known gaps*).
 
@@ -381,11 +383,13 @@ word the same window differently.
 
 ## Account changes
 
-The `Changes` row and the popover's window facts (`DeltaLine.windowFactTokens`) read one fold of
-`discontinuity_events` (`HistoryReportReader.accountChanges`): `plan_changed`, `window_added`,
-`window_removed`, `window_width_changed` and `early_reset` for the shown owner, plus
-`account_switched` and `account_rebound` (the Claude app, below), which are read for the whole tool:
-a switch belongs to both accounts it joins and shows under either.
+The page and the popover read the recorded changes (`discontinuity_events`) each in its own way.
+
+The page reads them through one Core fold, `HistoryReportReader.accountChanges`, called by
+`HistoryLimitWindows`: `plan_changed`, `window_added`, `window_removed`, `window_width_changed` and
+`early_reset` for the shown owner, plus `account_switched` and `account_rebound` (the Claude app,
+below), which are read for the whole tool: a switch belongs to both accounts it joins and shows
+under either.
 
 - **A Claude app reconnect folds into the switch it led to:** it is dropped when the first switch
   after it, before any other reconnect, arrives at the account the reconnect names; a reconnect
@@ -398,16 +402,24 @@ a switch belongs to both accounts it joins and shows under either.
   changing. Stored rows are untouched. (test
   `HistoryReportReaderTests.testAccountChangesCarryWindowFactsAndCollapseAFlappingPlanPair`)
 - **What the page shows of them** is the `Changes` row: plan changes and account switches only
-  (*The Limits table*). Early resets, window changes and reconnections stay off the page; the
-  popover still names them ([explanations](explanations.md)).
+  (`HistoryDisplay+Page.swift`, `shownChanges`; *The Limits table*). Early resets, window changes
+  and reconnections stay off the page.
+
+The popover does not use that fold. Its window facts are read on their own
+(`AppDelegate`, `loadWindowFacts`): `window_added`, `window_removed`, `window_width_changed` and
+`early_reset` of the live account alone, since the last look; no plan change, switch or
+reconnect. A width change and a window added at the same instant are paired into one
+restructuring (`HistoryDisplay.changeEntries`) and named by `DeltaLine.windowFactTokens`
+([explanations](explanations.md#triggers-and-tokens)). An account switch reaches the popover by its own
+path ([explanations](explanations.md#the-account-switch)).
 
 ## Claude app account reconnection
 
 An explicit reconnection to a different verified Claude app account or organisation records an
-`account_rebound` fact: “Claude account changed”, detail “Connected again to the Claude app”. No
-binding identity is printed or stored in that event; its `new_value` is the arrived account's key,
-the digest a switch row holds. When the switch to that account follows, the two are one entry, the
-switch's (*Account changes*). Claude's series are kept per account like Codex's (*Whose history it
+`account_rebound` fact. No binding identity is printed or stored in that event; its `new_value` is
+the arrived account's key, the digest a switch row holds. When the switch to that account follows,
+the two are one entry, the switch's (*Account changes*). Neither surface shows a reconnect on its
+own: the page's `Changes` row shows the switch, and the popover does not read reconnects. Claude's series are kept per account like Codex's (*Whose history it
 is*). A stopped source produces no new quota readings before reconnection. Tests:
 `ClaudeAppDisplayTests.testHistoricalSourceAndChangedAccountFact`, `ClaudeAppSourceTests`, and
 `HistoryReportReaderAccountTests.testClaudeReconnectFoldsIntoTheSwitchToItsAccountWhateverTheTime`.
@@ -707,7 +719,7 @@ The popover's footer label became `History ›`, which settled the open label ru
 |---|---|---|
 | Early days can be thin | A tool may have deleted older session files before Kvotar's first sweep, and a long-lived file can hold one early request, so the days just after the local records start can show less work than there was, and a change against them can be too large | None; accepted with the rule |
 | An hour of old polls that is all there is | Where the first polls of an old install left nothing but an hour's summary, the first poll is taken at that hour's last one. In a time zone off the whole hour the records can then start a day late | None; late is the safe side |
-| A year of limits | Limit records start when Kvotar began watching the account, so `12 months` will be partial for a long time | None; the coverage line says so |
+| A year of limits | Kvotar's own limit readings and its access records start when it began watching the account; only weekly readings a tool kept reach further back. `12 months` will be partial for a long time | None; the coverage lines say so |
 | Plan Check's link target | The link opens the window's ordinary opening, not the tool or week a line was about | None planned; the plan check allows a deep link only for an exact account, limit and dates |
 | Limits already on record | The rules are checked on made-up readings only. The records Kvotar has saved on real Macs, from older versions too, have not been compared with what these rules make of them | Check them before the page ships |
 | A window given back at the report time | Codex takes a week away, replaces it, and gives the old one back at the exact second of the report. The report may then lose the old week's reading at 100 % | None scheduled |
@@ -716,7 +728,7 @@ The popover's footer label became `History ›`, which settled the open label ru
 | A running week ended by a stored one that never started | Where Kvotar stored weekly windows from a stretch that had not started, a week that was still running can be shown as ended at the first of those readings | None scheduled |
 | An old reading that fits no known limit | A reading saved without its window's length, whose reset is too far ahead for the length worked out, is left out even at 100 %: its limit cannot be named | None scheduled |
 | The plan in an account's first hour | When the very first hour Kvotar watched an account holds both its first 100 % and a plan change, the plan at that hit is shown as not known once the hour's readings are cleaned up. Where an earlier reading from just before that hour names another plan, the hit can show that earlier plan | None scheduled |
-| Speed | Measured again in the look round: a cold read and a warm switch, `speed-4` of the build job. The account's whole record of limits is read for every period. A release build reading both tools from a realistic made-up year (per tool 122,640 polls, 200,020 requests, 2,007 sessions) took, median of five: `7 days` 0.50 s before the step-D read changes and 0.42 s after, `30 days` 0.58 and 0.48 s, `12 months` 1.59 and 1.02 s. What is left at `7 days` and `30 days` is the limits read, about 0.2 s per tool. A stress year with a reading run for every poll took 3.5, 4.4 and 14.0 s before, and was not timed again. It grows with the record (`HistoryPageSpeedTests`, opt-in) | Bound the deadline matching of the window building to the windows that can end near each reading |
+| Speed | Measured again in the look round, a cold read and a warm switch. The account's whole record of limits is read for every period. A release build reading both tools from a realistic made-up year (per tool 122,640 polls, 200,020 requests, 2,007 sessions) took, median of five: `7 days` 0.50 s before the step-D read changes and 0.42 s after, `30 days` 0.58 and 0.48 s, `12 months` 1.59 and 1.02 s. What is left at `7 days` and `30 days` is the limits read, about 0.2 s per tool. A stress year with a reading run for every poll took 3.5, 4.4 and 14.0 s before, and was not timed again. It grows with the record (`HistoryPageSpeedTests`, opt-in) | Bound the deadline matching of the window building to the windows that can end near each reading |
 | A monthly limit with no month in the period | An account whose only limit is monthly and whose last month ended before the period shows no `Monthly limit` row, so nothing on the page says it has one | None scheduled |
 | A report in the same second as a pick | A Codex report committed in the same second as the worker picks a page's period can be missing from that page, which is then marked fresh. The next write corrects it | None scheduled |
 | One local write counted twice | A turn that brings tokens and a change the popover reports can be counted as two writes, so one page is read once more than needed | Count the commit notice for tokens, and signal apart only for other History evidence |
@@ -823,9 +835,10 @@ held half of the window. No step added a network request, a migration or a comma
 
 - **Built.** The old modes' views, display models, destinations, previews and fixtures left the
   app, with the old 30-day report (`HistoryReport.ToolReport`, `HistoryReportReader.report`) and
-  the store reads only it used. `HistoryReport` keeps what the page and Plan Check share: the
-  recorded stop (`LimitBlock`), `AccountChange` and `periodDays`. The window fold and the
-  work-per-1% series stayed. This page replaced the old one.
+  the store reads only it used. `HistoryReport` keeps what the page and Plan Check share, the
+  recorded stop (`LimitBlock`) and `AccountChange`, and `periodDays`, which no screen reads: the
+  page's periods are `HistoryPeriod`'s and Plan Check's is `PlanCheckRules.periodDays`; only tests
+  and the opt-in live diagnostics read it. The window fold and the work-per-1% series stayed. This page replaced the old one.
 
 ## Code and tests
 
@@ -844,8 +857,9 @@ Core, under `Packages/KvotarCore/Sources/KvotarCore/`: `History/HistoryLimitFact
 UI, under `Packages/KvotarUI/Sources/KvotarUI/`: `Model/HistoryPage.swift`,
 `Model/HistoryDisplay.swift` (the change fold the popover's window facts read),
 `Model/HistoryDisplay+Page.swift`, `+PageLimits.swift`, `+PageWork.swift`, `+StopRows.swift` (the
-stop rows Plan Check prints), `ViewModel/HistoryPageViewModel.swift`, `Views/HistoryPageView.swift`,
-`HistoryPageTheme.swift`, `HistorySquaresHover.swift`.
+stop rows Plan Check prints), `ViewModel/HistoryPageViewModel.swift`,
+`Views/History/HistoryPageView.swift`, `Views/History/HistoryPageTheme.swift`,
+`Views/History/HistorySquaresHover.swift`.
 
 Tests. Core: `HistoryLimitFactsTests`, `HistoryLimitWindowsTests`, `HistoryWorkFactsTests`,
 `HistoryWorkOnePassTests`, `HistoryPageFactsTests`, `HistoryReportReaderTests`,

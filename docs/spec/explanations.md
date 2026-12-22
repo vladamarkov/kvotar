@@ -685,9 +685,13 @@ each only when its trigger fired (`testTokenOrderWithDeltaAsContext`, `testClock
   (`DeltaLine.pctWhenUnseen`, `deltaToken`; `testDeltaAloneOnlyWhenMenuBarDidNotShowIt`)
 - **Only a rise of the Elsewhere share counts**, at the same 5 points: the estimate is coarse and
   can settle downward. (`testOffMachineRiseIsATrigger`)
-- **Window facts** are read from the recorded window events after the look, one local read after
-  the open, and folded the way History folds them ([History window](history.md#account-changes)). They lead the line because
-  they explain the rest. Widths are named, never sized.
+- **Window facts** are the live account's own `window_added`, `window_removed`,
+  `window_width_changed` and `early_reset` events recorded after the look, one local read after
+  the open (`AppDelegate`, `loadWindowFacts`). Plan changes, switches and reconnects are not read
+  here. A width change and a window added at the same instant are one restructuring
+  (`HistoryDisplay.changeEntries`); the History page reads its changes through a fold of its own
+  ([History window](history.md#account-changes)). They lead the line because they explain the
+  rest. Widths are named, never sized.
   (`DeltaLine.windowFactTokens`; `testWindowFactTokensAreFoldedAndNamedByWidth`,
   `testAWindowFactFiresTheLineAndLeadsIt`, `testWindowFactsSinceTheLastLookRenderTheLine`)
 
@@ -708,8 +712,8 @@ before. Nothing is compared across a switch: the look before belongs to another 
 `CodexAccountChangedCopyTests.testCodexAccountChangedLines`, `testNoPollingWordInAnyForm`,
 `ClaudeAccountChangedCopyTests.testClaudeAccountChangedLines`, `testPopoverFactNamesClaude`,
 `PollCoordinatorAccountSwitchTests.testSwitchLineShownWithoutEarlierLook`) A Claude app reconnect
-followed by the switch to the account it verified is one change: the reconnect's own fact, also
-`Claude account changed`, is folded into the switch ([History](history.md#claude-app-account-reconnection)).
+adds nothing to the line: the popover does not read reconnects, and the switch to the account it
+verified shows as above ([History](history.md#claude-app-account-reconnection)).
 
 - **The last look is kept per account.** `last_open_snapshot_<tool>` takes the account key as a
   suffix ([storage](storage.md#the-settings-table)), and a switch drops what the tab remembered of the

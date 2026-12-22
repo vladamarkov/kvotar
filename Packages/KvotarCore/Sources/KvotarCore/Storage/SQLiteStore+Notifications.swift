@@ -17,8 +17,9 @@ extension SQLiteStore {
     /// `account` on these four is the exact owner (decision record 0006): a row belongs to the
     /// account it fired for, and caps, cooldowns and dismissals read that account's rows only.
     /// Nil is no account proven yet; its rows carry none.
-    /// `beside_runs` = 1 marks a row written by a build that keeps runs: History shows an
-    /// `over_quota` row only when the mark is empty, so a block is counted once, from the runs.
+    /// `beside_runs` = 1 marks a row written by a build that keeps runs. No surface reads the mark
+    /// now: History's stops come from the runs alone and it reads no notification row; caps and
+    /// cooldowns below read the rows themselves, marked or not.
     public func writeNotificationEvent(
         tool: Tool,
         eventType: NotificationEventType,

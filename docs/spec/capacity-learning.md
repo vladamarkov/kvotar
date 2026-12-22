@@ -263,8 +263,7 @@ Under `Packages/KvotarCore/Sources/KvotarCore/`: `Limits/LimitsDatabaseAdapter.s
 `Storage/SQLiteStore+Migrations.swift` (`v1` table, `v11_quota_ceiling_floor`),
 `Adapters/LocalAdapter.swift` (`LocalDeltaSignal.quota429Observations`, `Quota429Observation`),
 `Adapters/JSONLBackfillReader.swift`, `History/WorkPerPercentSeries.swift`,
-`History/HistoryReportReader.swift` (`workPerPercentSeries`), `History/HistoryReport.swift`
-(`workPerPercent`). Detectors: `ClaudeJSONLParser.detectQuota429`,
+`History/HistoryReportReader.swift` (`workPerPercentSeries`). Detectors: `ClaudeJSONLParser.detectQuota429`,
 `CodexJSONLParser.detectQuota429`. The write: `App/PollCoordinator.swift`
 (`writeQuota429Events`). The launch comment: `App/AppDelegate.swift`.
 

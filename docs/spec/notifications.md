@@ -478,17 +478,17 @@ Inside the engine:
 - **Window changed has no group** and cannot be switched off.
 - **Thresholds, caps, cooldowns and priorities do not change** with the groups.
 - **History reads none of this page's rows.** Its `Unavailable` row comes from the stop record,
-  which no switch touches ([History window](history.md#one-record-many-dates)). Until the
-  one-page History window, the old Hard blocks mode also read the `over_quota` rows with no
-  `beside_runs` mark; nothing reads them now.
+  which no switch touches ([History window](history.md#one-record-many-dates)). An `over_quota`
+  row with no `beside_runs` mark is not shown either, even where retention has removed the runs
+  of the same time (`HistoryStopRecordTests.testANotificationRowIsNoBlock`). Until the one-page
+  History window, the old Hard blocks mode read those unmarked rows; History reads none now.
 - **Every row this build writes carries `beside_runs` = 1** (`writeNotificationEvent`). The mark
   says the same block is also in the record of runs
-  ([stops and plan check](stops-and-plan-check.md#old-rows-and-an-older-build)). History shows an
-  `over_quota` row only when the mark is empty: rows from before the update, and from an older
-  build used later. A banner from a build with runs, also one
-  sent at launch from a stored reading, never adds a row there, and such a row is never evidence
-  for the plan check. An older build used after the update writes unmarked rows, sends no Spend
-  control block and none while its notifications are off.
+  ([stops and plan check](stops-and-plan-check.md#old-rows-and-an-older-build)); no surface reads
+  it now. The rows themselves are still read here: caps, cooldowns and dismissals count them
+  (`SQLiteStore+Notifications.swift`). A notification row is never evidence for the plan check.
+  An older build used after the update writes unmarked rows, sends no Spend control block and
+  none while its notifications are off.
 
 ## Permission
 

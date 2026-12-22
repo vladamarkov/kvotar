@@ -150,8 +150,10 @@ Kvotar window, the **⋯** button opens the same menu. Choose **Welcome to Kvota
 walkthrough.
 
 **History has no limits from before you installed Kvotar?** Local usage is read back from existing
-session logs, but limit records start when Kvotar began watching an account. The page says where
-each kind of record starts.
+session logs. Kvotar's own limit readings and its record of when access closed start when it began
+watching an account. Weekly readings a tool kept from before then can reach further back and can
+show a week that reached 100%, but never a time access was closed. The page says where each kind
+of record starts.
 
 - Bugs and ideas: [GitHub Issues](https://github.com/vladamarkov/kvotar/issues).
 - Private questions and diagnostics: [hello@kvotar.com](mailto:hello@kvotar.com).

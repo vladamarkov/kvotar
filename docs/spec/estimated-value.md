@@ -59,7 +59,7 @@ stated yardstick is read against the monthly plan fee.
   ([display semantics](display-semantics.md#rounding-and-number-forms): `Fmt.dollarValue`).
 - **Never called a cost.** The label is `Est. token value` or the section title
   `Estimated token value` (subtitled `Local usage at published API rates · USD`, item 14); never `Cost`
-  ([PATTERNS.md](../../PATTERNS.md#naming-conventions-baseline-4); the History page's copy sweep, `HistoryPageFixtures.bannedWord`).
+  ([PATTERNS.md](../../PATTERNS.md#naming-conventions-baseline-4); the History page's copy sweep, `HistoryPageTestCase.bannedWord` in `HistoryPageFixtures.swift`).
   The ban is on "cost" as the figure's label or noun. Conditional wording that states the
   counterfactual, such as the hover card's "would have cost if you paid per token", may stay
   (`ExplanationRegistry`, `.estTokenValue`). The maintainer confirmed this rule on 2026-10-04.
@@ -370,4 +370,4 @@ Tests in `Packages/KvotarCore/Tests/KvotarCoreTests/`: `EstimatedValueEngineTest
 `ShippedPricingTableTests`, `SQLiteStoreEstimatedValueTests`, `UnpricedModelsTests`,
 `HistoryReportReaderTests`. In `Packages/KvotarUI/Tests/KvotarUITests/`:
 `DisplayFormatterLocalActivityTests`, `DisplayFormatterTests.testCodexEnterpriseCreditsCard`,
-the History page's copy sweep (`HistoryPageFixtures.copyProblems`).
+the History page's copy sweep (`HistoryPageTestCase.copyProblems` in `HistoryPageFixtures.swift`).
