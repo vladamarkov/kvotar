@@ -116,30 +116,11 @@ extension HistoryDisplay {
     /// then name (unnamed last), then key. A name used twice in one tool, or no name, takes an
     /// ordinal. Keys are never shown.
     static func modelRows(_ tools: [ToolSummary]) -> [ModelRow] {
-        var out: [ModelRow] = []
-        for s in tools {
-            let ordered = s.models.sorted { a, b in
-                switch (a.name, b.name) {
-                case let (x?, y?): return x == y ? a.key < b.key : x < y
-                case (_?, nil): return true
-                case (nil, _?): return false
-                case (nil, nil): return a.key < b.key
-                }
-            }
-            var seen: [String: Int] = [:]
-            let names = ordered.map { $0.name ?? "Unnamed model" }
-            for (model, name) in zip(ordered, names) {
-                guard let record = LimitRecord(s.limits?.windows.filter {
-                    if case .model(let key, _) = $0.limit { return key == model.key }
-                    return false
-                } ?? []) else { continue }
-                seen[name, default: 0] += 1
-                let shared = names.filter { $0 == name }.count > 1
-                let shown = shared ? "\(name) \(seen[name] ?? 1)" : name
-                out.append(ModelRow(tool: s.tool, key: model.key, label: "\(shown) weekly limit", record: record))
+        tools.flatMap { s in
+            s.modelRowNames.map {
+                ModelRow(tool: s.tool, key: $0.model.key, label: "\($0.name) weekly limit", record: $0.record)
             }
         }
-        return out
     }
 
     // MARK: - Weekly, monthly, model

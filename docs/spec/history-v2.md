@@ -303,8 +303,9 @@ The first level that applies gives the headline and its supporting line.
   limit, the 5-hour limit. One tool is named, the one with more reached windows of that kind (Claude
   on a tie). A model is named by the model the tool reached most often (on a tie by name, then by
   key, an unnamed one last), as its row names it, with its number where a tool has two models of
-  one name: `Claude reached its Fable weekly limit once`, `Claude reached its Fable 2 weekly limit
-  once`, or `Claude reached one of its model limits once`. The provider's month is `monthly`, the calendar month
+  one name or two with none: `Claude reached its Fable weekly limit once`, `Claude reached its
+  Fable 2 weekly limit once`, `Claude reached its Unnamed model 2 weekly limit once`; a tool's one
+  unnamed model, `Claude reached one of its model limits once`. Level 3 names it the same way. The provider's month is `monthly`, the calendar month
   `calendar-month`.
 - **The access sentence** speaks of exactly the named tool's counted hits: `Work continued on usage
   credits.` when the stop record shows credit spending at every one, `Access stayed open.` when it

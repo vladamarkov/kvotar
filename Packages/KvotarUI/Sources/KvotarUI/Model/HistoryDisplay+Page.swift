@@ -35,6 +35,8 @@ extension HistoryDisplay {
 
     static let noLocalWork = "No local work"
     static let noLimitReadingsSentence = "Kvotar has no limit readings for these dates."
+    /// A model limit the provider gave no name, as its row calls it.
+    static let unnamedModel = "Unnamed model"
 
     /// The empty line of the window, for the period chosen: today's sentence with the period in
     /// place of its number of days.
@@ -216,13 +218,37 @@ extension HistoryDisplay {
             return shown.contains(where: \.anyEndingUnknown)
         }
 
-        /// The model's name as its row says it: `Fable`, or `Fable 2` where one name is used twice
-        /// in this tool. Nil for a model with no name.
+        /// Each model with a row, in the rows' order (by name, unnamed last, then key), with the
+        /// name its row gives it: `Fable`, or `Fable 2` and `Unnamed model 2` where one name, or
+        /// no name, is used twice in this tool. The one naming rule the rows and the headline read.
+        var modelRowNames: [(model: HistoryLimitFacts.ModelLimit, record: LimitRecord, name: String)] {
+            let ordered = models.sorted { a, b in
+                switch (a.name, b.name) {
+                case let (x?, y?): return x == y ? a.key < b.key : x < y
+                case (_?, nil): return true
+                case (nil, _?): return false
+                case (nil, nil): return a.key < b.key
+                }
+            }
+            let names = ordered.map { $0.name ?? HistoryDisplay.unnamedModel }
+            var seen: [String: Int] = [:]
+            var out: [(model: HistoryLimitFacts.ModelLimit, record: LimitRecord, name: String)] = []
+            for (model, name) in zip(ordered, names) {
+                guard let record = modelRecords.first(where: { $0.model.key == model.key })?.record else { continue }
+                seen[name, default: 0] += 1
+                let shared = names.filter { $0 == name }.count > 1
+                out.append((model, record, shared ? "\(name) \(seen[name] ?? 1)" : name))
+            }
+            return out
+        }
+
+        /// The model's name as its row says it. Nil for the one model of this tool with no name,
+        /// which the headline calls generically (`one of its model limits`, `model weekly`).
         func shownName(_ model: HistoryLimitFacts.ModelLimit) -> String? {
-            guard let name = model.name else { return nil }
-            let same = models.filter { $0.name == name }.sorted { $0.key < $1.key }
-            guard same.count > 1, let i = same.firstIndex(where: { $0.key == model.key }) else { return name }
-            return "\(name) \(i + 1)"
+            guard let name = modelRowNames.first(where: { $0.model.key == model.key })?.name else {
+                return model.name
+            }
+            return name == HistoryDisplay.unnamedModel ? nil : name
         }
 
         /// The model whose limit was reached most often: by count, then by name, unnamed last.

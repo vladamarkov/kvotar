@@ -185,4 +185,24 @@ final class HistoryPageTruthTests: HistoryPageTestCase {
             a, window(.model(key: "b", name: "Fable"), end: "2026-12-10", peak: 70)])], [])
         XCTAssertEqual(high.headline, "Claude’s highest Fable 2 weekly reading was 70%")
     }
+
+    /// Review 5, finding 5: two unnamed models are numbered in their rows, and the headline says
+    /// the same; one unnamed model keeps the generic words.
+    func testTheHeadlineNumbersUnnamedModelsAsTheRowsDo() {
+        let first = window(.model(key: "m1", name: nil), end: "2026-12-10", peak: 40)
+        let reached = page([limits(.claude, closed: closed(0), windows: [
+            first, window(.model(key: "m2", name: nil), end: "2026-12-10", hit: "2026-12-09")])], [])
+        XCTAssertTrue(labels(reached).contains("Unnamed model 2 weekly limit"))
+        XCTAssertEqual(reached.headline, "Claude reached its Unnamed model 2 weekly limit once")
+        let high = page([limits(.claude, closed: closed(0), windows: [
+            first, window(.model(key: "m2", name: nil), end: "2026-12-10", peak: 75)])], [])
+        XCTAssertEqual(high.headline, "Claude’s highest Unnamed model 2 weekly reading was 75%")
+        let single = page([limits(.claude, closed: closed(0), windows: [
+            window(.model(key: "m2", name: nil), end: "2026-12-10", hit: "2026-12-09")])], [])
+        XCTAssertTrue(labels(single).contains("Unnamed model weekly limit"))
+        XCTAssertEqual(single.headline, "Claude reached one of its model limits once")
+        let singleHigh = page([limits(.claude, closed: closed(0), windows: [
+            window(.model(key: "m2", name: nil), end: "2026-12-10", peak: 75)])], [])
+        XCTAssertEqual(singleHigh.headline, "Claude’s highest model weekly reading was 75%")
+    }
 }
