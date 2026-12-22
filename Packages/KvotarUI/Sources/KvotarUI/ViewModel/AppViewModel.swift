@@ -221,11 +221,10 @@ public final class AppViewModel: ObservableObject {
     }
     public var onRecheck: ((Tool) -> Void)?
 
-    /// Opens the History window (STEP_109). Injected by the composition root, which also closes
-    /// the popover — the view layer stays window-free. A `nil` destination is the ordinary
-    /// opening (Summary · All); a destination sends the reader to one provider's own local day
-    /// (STEP_178).
-    public var onOpenHistory: ((HistoryDestination?) -> Void)?
+    /// Opens the History window (STEP_109) on `30 days` (docs/spec/history.md, "The period").
+    /// Injected by the composition root, which also closes the popover — the view layer stays
+    /// window-free.
+    public var onOpenHistory: (() -> Void)?
 
     /// Per-tool menu-bar slots as installed; `nil` = undetected (no credentials AND no JSONL) —
     /// the tool renders nothing in any mode (§1.0). A tool with a retained reading has its row
@@ -529,7 +528,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     /// Opens the hidden projects in place, on the period shown now; only where the overflow
-    /// opens in place (every period but `Today`).
+    /// opens in place (every period, `Today` included).
     public func expandProjects(tool: Tool) {
         let section = tool == .claude ? claudeState.localActivity : codexState.localActivity
         guard let section, case .expands? = section.overflow else { return }
@@ -646,7 +645,7 @@ public final class AppViewModel: ObservableObject {
     public func recheck(_ tool: Tool) { onRecheck?(tool) }
 
     /// Popover footer `History…` action. A no-op until the composition root wires `onOpenHistory`.
-    public func openHistory() { onOpenHistory?(nil) }
+    public func openHistory() { onOpenHistory?() }
 
     // MARK: Plan check (docs/spec/plan-check-v2.md, "The popover row")
 
@@ -674,17 +673,6 @@ public final class AppViewModel: ObservableObject {
     /// The line: the window on the tool shown.
     public func openPlanCheck() { onOpenPlanCheck?(activeTab) }
 
-
-    /// `N more projects ›` — opens History on this tool's own local day, at the project
-    /// breakdown. The day is the one the section is describing, taken from the report itself so
-    /// the click and the numbers above it can never name different days; with no report yet it
-    /// falls back to the current local day. Same rule as the report's own boundary arithmetic:
-    /// calendar days, never `+ 86 400 s` (`LocalDayPolicy`).
-    public func openProjectHistory(_ tool: Tool) {
-        let day = lastDailyReport[tool]?.report?.dayStart
-            ?? LocalDayPolicy.dayStart(now: Date(), calendar: .current)
-        onOpenHistory?(.projects(provider: tool, day: day))
-    }
 
     /// Right-click `Set up <tool>…` entry (D-68): the popover's next show renders `tool`'s setup
     /// card instead of the tabbed content. The caller shows the popover *without* running

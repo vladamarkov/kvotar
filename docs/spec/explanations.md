@@ -62,7 +62,7 @@ What this page does **not** own:
 | `explanation-snapshot.json` in the diagnostics bundle: when it is written, consent, privacy | [Diagnostics](diagnostics.md#save-diagnostics) |
 | When the popover and the app window open and close, and when Esc reaches the view model | [App lifecycle](app-lifecycle.md#when-the-app-window-opens-and-closes) |
 | The menu-bar display modes the delta line reads | [menu bar](menu-bar.md) |
-| A window's recorded outcome and the window-fact fold, and the History window's own day card | [History window](history.md) |
+| A window's recorded outcome and the window-fact fold | [History window](history.md) |
 | What the first-run window teaches instead | [First-run window](first-run-window.md) |
 
 ## Terms used here
@@ -139,9 +139,7 @@ gesture; two timings would make them disagree.
   A pinned card or anatomy shows `PINNED · ESC` at its top right. (`hoverCardChrome`)
 - **Reduce Motion:** no fade; cards appear and disappear at once.
 - **Outside the popover nothing is explainable.** An element is a hover target only inside an
-  `ExplanationContext`, which the Claude and Codex tabs set. The History window reuses the card view
-  and the peek and grace constants for its own day card, whose text and swap rule are History's.
-  (`ExplanationContext`; `HistoryViewModel`)
+  `ExplanationContext`, which the Claude and Codex tabs set. (`ExplanationContext`)
 
 | Constant | Value | Code |
 |---|---|---|
@@ -687,9 +685,13 @@ each only when its trigger fired (`testTokenOrderWithDeltaAsContext`, `testClock
   (`DeltaLine.pctWhenUnseen`, `deltaToken`; `testDeltaAloneOnlyWhenMenuBarDidNotShowIt`)
 - **Only a rise of the Elsewhere share counts**, at the same 5 points: the estimate is coarse and
   can settle downward. (`testOffMachineRiseIsATrigger`)
-- **Window facts** are read from the recorded window events after the look, one local read after
-  the open, and folded the way History folds them ([History window](history.md)). They lead the line because
-  they explain the rest. Widths are named, never sized.
+- **Window facts** are the live account's own `window_added`, `window_removed`,
+  `window_width_changed` and `early_reset` events recorded after the look, one local read after
+  the open (`AppDelegate`, `loadWindowFacts`). Plan changes, switches and reconnects are not read
+  here. A width change and a window added at the same instant are one restructuring
+  (`HistoryDisplay.changeEntries`); the History page reads its changes through a fold of its own
+  ([History window](history.md#account-changes)). They lead the line because they explain the
+  rest. Widths are named, never sized.
   (`DeltaLine.windowFactTokens`; `testWindowFactTokensAreFoldedAndNamedByWidth`,
   `testAWindowFactFiresTheLineAndLeadsIt`, `testWindowFactsSinceTheLastLookRenderTheLine`)
 
@@ -708,10 +710,10 @@ never names the previous account, and it shows even when the arrived account was
 before. Nothing is compared across a switch: the look before belongs to another account.
 (`DeltaLine.accountChangedLine`, `AppViewModel.noteAccountChanged`; tests
 `CodexAccountChangedCopyTests.testCodexAccountChangedLines`, `testNoPollingWordInAnyForm`,
-`ClaudeAccountChangedCopyTests.testClaudeAccountChangedLines`, `testClaudeAppReboundIsUnchanged`,
+`ClaudeAccountChangedCopyTests.testClaudeAccountChangedLines`, `testPopoverFactNamesClaude`,
 `PollCoordinatorAccountSwitchTests.testSwitchLineShownWithoutEarlierLook`) A Claude app reconnect
-followed by the switch to the account it verified is one change: the reconnect's own fact, also
-`Claude account changed`, is folded into the switch ([History](history.md#claude-app-account-reconnection)).
+adds nothing to the line: the popover does not read reconnects, and the switch to the account it
+verified shows as above ([History](history.md#claude-app-account-reconnection)).
 
 - **The last look is kept per account.** `last_open_snapshot_<tool>` takes the account key as a
   suffix ([storage](storage.md#the-settings-table)), and a switch drops what the tab remembered of the
@@ -810,8 +812,8 @@ first-run window teaches is [its page](first-run-window.md)'s.
 | `quota period quota` | With no reported window width, the windowed burn card reads "How fast the quota period quota is being used" (`headerFacts` passes `quota period` to `burnFactCard`) | Pass a word that fits both cards, or let `burnFactCard` drop the period when it is unknown |
 | A weekly hero's card has no live line | A weekly hero opens E-02 with the bridge line only; its tier line rides on the strip and the row | Decide whether a weekly hero carries the tier line too |
 | Anatomy peek reads the constants | The anatomy's peek uses `ExplanationTiming` directly, not the view model's test-adjustable copies, so tests cannot shrink its delay | Read the view model's values |
-| Live diagnostics can open the real database | When `KVOTAR_LIVE_DB` is unset, `ExplanationLiveDiagnostics` (line 145) falls back to the live database path but copies the file and opens only the copy (line 146); `HistoryExperienceLiveDiagnostics` (line 18) falls back to the live file and opens it. Core `LiveDiagnostics` opens the live file directly in four tests (lines 31, 52, 129, 160) and falls back at lines 201 and 254; only its window-outcomes test (line 313) demands a copy. They run only with `KVOTAR_LIVE` set | Require an explicit `KVOTAR_LIVE_DB` copy in all of them, and refuse the live path, as the window-outcomes test already does |
-| Stale comments | `ExplanationElement` docs cite labels `5-hour used`, `Weekly used`, `Fable used` (rows now read left); the registry test's doc says "22 elements and 21 fixed rows" while it asserts 23; coach marks are still mentioned in `MenuBarController`, `AppViewModel` (two places) and `OnboardingView`; `HistoryViewModel` says the timings are 350/120 ms (peek is 600 ms) | Fix with the next change to each file |
+| Live diagnostics can open the real database | When `KVOTAR_LIVE_DB` is unset, `ExplanationLiveDiagnostics` (line 145) falls back to the live database path but copies the file and opens only the copy (line 146). Core `LiveDiagnostics` opens the live file directly in four tests (lines 31, 52, 129, 160) and falls back at lines 201 and 254; only its window-outcomes test (line 313) demands a copy. They run only with `KVOTAR_LIVE` set | Require an explicit `KVOTAR_LIVE_DB` copy in all of them, and refuse the live path, as the window-outcomes test already does |
+| Stale comments | `ExplanationElement` docs cite labels `5-hour used`, `Weekly used`, `Fable used` (rows now read left); the registry test's doc says "22 elements and 21 fixed rows" while it asserts 23; coach marks are still mentioned in `MenuBarController`, `AppViewModel` (two places) and `OnboardingView` | Fix with the next change to each file |
 
 ## Code and tests
 

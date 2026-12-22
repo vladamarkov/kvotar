@@ -195,12 +195,6 @@ struct ExplanationCardView: View {
     let content: ExplanationCardContent
     var pinned: Bool = false
 
-    /// A body-only card. The History day card (STEP_116) draws its own markdown through this same
-    /// chrome and has no live line.
-    init(markdown: String, pinned: Bool = false) {
-        self.init(content: ExplanationCardContent(body: markdown), pinned: pinned)
-    }
-
     init(content: ExplanationCardContent, pinned: Bool = false) {
         self.content = content
         self.pinned = pinned

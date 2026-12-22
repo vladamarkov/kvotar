@@ -511,21 +511,19 @@ final class DailyLocalReportReaderTests: XCTestCase {
         XCTAssertEqual(week.sessionCount, 4)
         XCTAssertEqual(week.totalTokens, 1_320 + 330 + 11, "the provider total is unchanged")
 
-        // Codex History: the combined repository row, its session labels, the provider total.
-        let history = await HistoryReportReader(store: store, valueEngine: value).report(now: now)
-        let codex = try XCTUnwrap(history.tools.first { $0.tool == .codex })
-        XCTAssertEqual(codex.projects.first?.name, "/u/repo")
-        XCTAssertEqual(codex.projects.first?.sessions, 3)
-        XCTAssertEqual(codex.projects.first?.tokens, 1_650)
-        XCTAssertFalse(codex.projects.contains { $0.name == worktree })
-        for session in ["rollout-direct", "rollout-wt", "rollout-wt2"] {
-            XCTAssertEqual(codex.topSessions.first { $0.sessionId == session }?.project, "/u/repo",
-                           session)
-        }
-        XCTAssertEqual(codex.totalTokens, 1_661)
-        XCTAssertEqual(codex.projects.reduce(0) { $0 + $1.tokens }, codex.totalTokens)
-        let claude = try XCTUnwrap(history.tools.first { $0.tool == .claude })
-        XCTAssertEqual(claude.totalTokens, 1_100, "Claude's work stays in Claude's report")
+        // Codex History: the combined repository row and the provider total, in the page's work
+        // facts over the same 30 days.
+        let history = await HistoryReportReader(store: store, valueEngine: value).workFacts(
+            from: now.addingTimeInterval(-30 * 86_400), until: now)
+        let codex = try XCTUnwrap(history.first { $0.tool == .codex }?.work)
+        XCTAssertEqual(codex.topProjects.first?.name, "/u/repo")
+        XCTAssertEqual(codex.topProjects.first?.tokens, 1_650)
+        XCTAssertFalse(codex.topProjects.contains { $0.name == worktree })
+        XCTAssertEqual(codex.sessions, 4)
+        XCTAssertEqual(codex.tokens, 1_661)
+        XCTAssertEqual(codex.topProjects.reduce(0) { $0 + $1.tokens }, codex.tokens)
+        let claude = try XCTUnwrap(history.first { $0.tool == .claude }?.work)
+        XCTAssertEqual(claude.tokens, 1_100, "Claude's work stays in Claude's report")
     }
 
     /// Another account's worktree session stays out of this account's report.

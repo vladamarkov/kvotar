@@ -241,6 +241,16 @@ final class PollCoordinator {
     /// Called on the main actor after a past-readings import wrote its rows, so an open History
     /// window shows the weeks the Plan check now reads.
     var onPastReadingsImported: ((Tool) -> Void)?
+    /// Rows the History page reads were written (a poll, local ingestion, a backfill, owners
+    /// assigned). Called on every such write; the window coalesces them.
+    var onHistoryRecordsChanged: (() -> Void)?
+    /// The clock turned in a way that may start a new local day (midnight, a clock or zone
+    /// change, a wake).
+    var onHistoryDayMayHaveChanged: (() -> Void)?
+    /// The `refreshDailyReport` reasons that follow a committed write.
+    static let historyWriteReasons: Set<String> = ["poll", "jsonl", "backfill", "backfill-repairs", "session-owners"]
+    /// The `refreshDailyReport` reasons that follow a turn of the clock.
+    static let historyDayReasons: Set<String> = ["midnight", "calendar", "wake", "day"]
 
     /// The switch could not be written, so it did not happen: the previous account stays live
     /// and the poll counts as failed. The next poll tries again.
@@ -637,9 +647,7 @@ final class PollCoordinator {
                 // timer. The `deltaSignals` subscription below cannot serve — it carries only
                 // *meaningful* deltas (§13.1), and an ordinary turn is not one. Registered before
                 // `start()` so the first flush of the launch is already observed.
-                await attribution.setActivityObserver { tool, at in
-                    Task { @MainActor in self?.handleLocalActivity(tool: tool, at: at) }
-                }
+                await self?.observeLocalWrites(attribution)
                 await attribution.start()
                 // STEP_95: the sweep must start only after both watchers seeded their
                 // end-of-file offsets — everything before those seeds is the sweep's job,
@@ -1341,7 +1349,11 @@ final class PollCoordinator {
         let acceptance = try? await store.acceptHistory(
             ticket: ticket, outcome: fetch.outcome, readAt: answeredAt, deadline: due,
             rateLimitedSetting: holdSetting, stillValid: fetch.stillValid)
-        if acceptance?.evidenceChanged == true { historyNumber[.codex, default: 0] += 1 }
+        if acceptance?.evidenceChanged == true {
+            historyNumber[.codex, default: 0] += 1
+            // Committed stop evidence, between polls as often as not: the History page reads it.
+            onHistoryRecordsChanged?()
+        }
         historyChanging.remove(.codex)
         if historyAcceptance?.revocation === ticket.revocation { historyAcceptance = nil }
         let accepted = acceptance?.accepted == true
@@ -1537,6 +1549,10 @@ final class PollCoordinator {
     /// read at call time so a zone change is honoured on the very next read.
     func refreshDailyReport(_ tool: Tool, reason: String) {
         noteReadRequest(tool, reason: reason)
+        // The History window holds pages read from the same rows: a write tells it they are
+        // stale, a turn of the clock that the local day may have changed.
+        if Self.historyWriteReasons.contains(reason) { onHistoryRecordsChanged?() }
+        if Self.historyDayReasons.contains(reason) { onHistoryDayMayHaveChanged?() }
         // The Usage breakdown period on screen, when it is not today, is read at the same
         // moments as today's report.
         if let shown = viewModel.shownPeriod(tool), shown != .today {
@@ -2066,28 +2082,59 @@ final class PollCoordinator {
         await attribution?.pricingTableStamp() ?? nil
     }
 
-    /// The History window's payload (STEP_109), through the attribution engine so it prices with
-    /// the same table the popover does. `nil` when there is no store — the window then says so.
-    func historyReport() async -> HistoryReport? {
-        // A tool whose owner pass runs for its first account would show a partial local side:
-        // the load waits for the pass, under the window's own loading state. A pass that starts
-        // or ends while the report is read makes it read again; a cancelled wait reads nothing.
+    /// The History page for `period` (docs/spec/history.md, "The page"), ending now: both tools'
+    /// facts read for one account each, with one `now` and the current calendar, through the
+    /// attribution engine so it prices with the same table the popover does, under the owner-pass
+    /// wait and account checks of `readHistory`. `nil` with no store, or when no
+    /// attempt could read one account per tool; the window then keeps what it shows.
+    func historyPage(period: HistoryPeriod) async -> HistoryPage? {
+        await historyPage(pick: { period })
+    }
+
+    /// The History page of the period `pick` returns. `pick` is called once, after the owner-pass
+    /// wait and just before the first read, so the window chooses what to read only when the read
+    /// can start; a repeat across an account change or a pass reads the same period. Nothing is
+    /// read when it returns nil.
+    func historyPage(pick: @escaping @MainActor () -> HistoryPeriod?) async -> HistoryPage? {
+        var picked: HistoryPeriod??
+        return await readHistory { [attribution, clock] () async -> HistoryPage? in
+            guard let attribution else { return nil }
+            if picked == nil { picked = .some(pick()) }
+            guard let period = picked ?? nil else { return nil }
+            let now = clock()
+            let calendar = Calendar.current
+            guard let facts = await attribution.historyPageFacts(
+                from: period.start(now: now, calendar: calendar), until: now, calendar: calendar) else { return nil }
+            return HistoryDisplay.page(limits: facts.limits, work: facts.work, period: period, now: now,
+                                       calendar: calendar, pricesCheckedOn: facts.pricesCheckedOn)
+        }
+    }
+
+    /// One History read. A tool whose owner pass runs for its first account would show a partial
+    /// local side: the read waits for the pass, under the window's own loading state. A pass that
+    /// starts or ends while it reads makes it read again; a cancelled wait reads nothing.
+    private func readHistory<Value>(_ read: () async -> Value?) async -> Value? {
         while !Task.isCancelled {
-            while Tool.allCases.contains(where: holdsLocalRead) {
+            while historyReadWaits {
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 if Task.isCancelled { return nil }
             }
             let epochs = localReadEpoch
-            let report = await loadUnderOneAccount { [attribution] in
-                await attribution?.historyReport()
-            }
+            let value = await loadUnderOneAccount(read)
             await afterHistoryReadForTesting?()
             if Task.isCancelled { return nil }
-            if localReadEpoch == epochs, !Tool.allCases.contains(where: holdsLocalRead) {
-                return report
+            if localReadEpoch == epochs, !historyReadWaits {
+                return value
             }
         }
         return nil
+    }
+
+    /// A History read waits while an owner pass holds a tool's local read, and while an account
+    /// switch is being published: until every engine holds the incoming account, a read would
+    /// still see the outgoing one's state under the new activation.
+    private var historyReadWaits: Bool {
+        !publishing.isEmpty || Tool.allCases.contains(where: holdsLocalRead)
     }
 
     /// How often a load is repeated when an account changed under it.
@@ -2098,6 +2145,8 @@ final class PollCoordinator {
     /// returned. Bounded, so a tool that keeps switching cannot hold the caller.
     func loadUnderOneAccount<Value>(_ load: () async -> Value?) async -> Value? {
         for _ in 0..<Self.loadAttempts {
+            // A load nobody waits for any more is not read again.
+            if Task.isCancelled { return nil }
             let startedUnder = activation
             let value = await load()
             if activation == startedUnder { return value }
@@ -2162,7 +2211,11 @@ final class PollCoordinator {
         if tool == .codex { historyRevocation?.revoke() }
         // Until every engine below holds the incoming account, no local evaluation starts: one
         // that began now would carry the new generation and still read the old account's state.
+        // History reads wait for it too (`readHistory`).
         publishing.insert(tool)
+        // The History window drops the outgoing account's pages now, before the first suspension:
+        // a page it holds is never checked against the activation again, so it must go with it.
+        if change != .none { onAccountActivated?() }
         defer {
             publishing.remove(tool)
             if dailyRefreshAfterPublish.remove(tool) != nil {
@@ -2197,7 +2250,6 @@ final class PollCoordinator {
             viewModel.noteAccountChanged(tool: tool, email: snapshot.email,
                                          planType: snapshot.planType)
         }
-        if change != .none { onAccountActivated?() }
         // No ids, no email: the log says only that it happened.
         Logger.info("Account activated", component: .pollEngine,
                     metadata: ["tool": tool.rawValue, "change": "\(change)",
@@ -3445,6 +3497,24 @@ final class PollCoordinator {
         sessionOwnersAssigned.insert(tool)
         await attribution?.setSessionOwnersAssigned(tool: tool)
         await offMachine.setSessionOwnersAssigned(tool: tool)
+    }
+
+    /// Registers the attribution engine's notices: every flush for the turn-boundary alignment,
+    /// every committed flush for the History window, whatever it changed in memory.
+    private func observeLocalWrites(_ attribution: AttributionEngine) async {
+        await attribution.setActivityObserver { [weak self] tool, at in
+            Task { @MainActor in self?.handleLocalActivity(tool: tool, at: at) }
+        }
+        await attribution.setStoredObserver { [weak self] _ in
+            Task { @MainActor in self?.onHistoryRecordsChanged?() }
+        }
+    }
+
+    /// The local watchers alone, as `start` runs them, with nothing polled. Tests only.
+    func startLocalWatchersForTesting() async {
+        guard let attribution else { return }
+        await observeLocalWrites(attribution)
+        await attribution.start()
     }
 
     private func handleLocalActivity(tool: Tool, at latestEventAt: Date) {

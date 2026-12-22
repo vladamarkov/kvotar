@@ -58,6 +58,8 @@ class PlanCheckTestCase: XCTestCase {
         var reset: TimeInterval?
         var seconds: Int? = 604_800
         var five: L? = nil
+        /// The name shown; the key where not given.
+        var name: String? = nil
     }
 
     /// A Codex reading. `five` is the 5-hour window, `weekly` the 7-day one; `weeklyInPrimary`
@@ -134,7 +136,7 @@ class PlanCheckTestCase: XCTestCase {
                                        resetsAt: m.reset.map { base + $0 }, primaryWindowSeconds: 18_000)
         }
         return AdditionalRateLimit(
-            id: m.key, name: m.key,
+            id: m.key, name: m.name ?? m.key,
             secondary: .init(usedPercent: m.used, resetsAt: m.reset.map { base + $0 },
                              windowSeconds: m.seconds))
     }

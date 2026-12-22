@@ -1,7 +1,8 @@
 import XCTest
 @testable import KvotarCore
 
-/// Pins the quota-window fold behind Explore quota (REV-93 §4 / D-115 — STEP_181).
+/// Pins the quota-window fold behind the History page's limit facts and the forecast's shadow
+/// tables (REV-93 §4 / D-115 — STEP_181).
 ///
 /// Every case here is a claim the classifier must refuse to make: it must not merge two windows,
 /// must not lend one window's width to another, must not call a half-watched window finished, and
@@ -75,6 +76,15 @@ final class QuotaWindowOutcomesTests: XCTestCase {
         XCTAssertEqual(out.map(\.observationCount), [4, 1])
         XCTAssertEqual(out[0].resetsAt, resetsAt.addingTimeInterval(120),
                        "the group is anchored on the provider's latest word")
+    }
+
+    /// The span's edge to the second: anchors at R−60, R, R+1 and R+60 span 120 s and are one
+    /// window; at R+61 the span would be 121 s, so the last opens a second.
+    func testAGroupSpansAtMost120Seconds() {
+        let r = resetsAt
+        let at = { (offsets: [TimeInterval]) in offsets.map { r.addingTimeInterval($0) } }
+        XCTAssertEqual(QuotaWindowOutcomes.grouped(at([-60, 0, 1, 60])).count, 1)
+        XCTAssertEqual(QuotaWindowOutcomes.grouped(at([-60, 0, 1, 61])), [at([-60, 0, 1]), at([61])])
     }
 
     // MARK: - Width

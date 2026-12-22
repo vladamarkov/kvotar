@@ -1,6 +1,7 @@
 import Foundation
 
-// The provider-observed quota-window history behind Explore quota (REV-93 §4 / D-115, STEP_181).
+// The provider-observed quota-window history (REV-93 §4 / D-115, STEP_181): the window fold the
+// History page's limit facts and the forecast's shadow tables read.
 //
 // `quota_series` records one row per poll that carried a live window: a utilization, the reset the
 // provider attributed it to, and — since `v23` — that window's width. Thirty days of those rows is
@@ -120,8 +121,8 @@ public struct QuotaWindowOutcome: Sendable, Equatable, Identifiable {
     }
 
     /// How long before the window ended the last reading was taken (STEP_227; measured to
-    /// `endedAt` since STEP_228). The recap marks a weekly line whose gap is large, because the
-    /// final use may be higher than what was seen.
+    /// `endedAt` since STEP_228). A large gap means the final use may be higher than what was
+    /// seen. No screen reads it since the old History modes went; the fold's tests pin it.
     public var lastReadingGap: TimeInterval { endedAt.timeIntervalSince(lastObservedAt) }
 }
 
@@ -242,13 +243,6 @@ public enum QuotaWindowOutcomes {
             newest = anchor
         }
         return groups
-    }
-
-    /// The reset anchors behind each window `compute` folds from `points`, by the same grouping,
-    /// each group's anchors ascending: its last anchor is its window's `resetsAt`. Lets a past
-    /// reading be tested against a window's recorded resets without folding anything again.
-    static func anchorGroups(_ points: [QuotaSeriesPoint]) -> [[Date]] {
-        groupedByAnchor(points).map { Array(Set($0.map(\.resetsAt))).sorted() }
     }
 
     // MARK: - Classification

@@ -82,89 +82,98 @@ extension SQLiteStore {
     /// `owner` given: only the sessions it names (`LocalOwner`), in all three aggregates.
     public func dailyLocalRead(tool: Tool, since: Date, until: Date,
                                owner: LocalOwner? = nil) throws -> DailyLocalRead {
-        let start = Int(since.timeIntervalSince1970)
-        let end = Int(until.timeIntervalSince1970)
-        let filter = LocalOwnerFilter(owner)
-        let arguments = StatementArguments([tool.rawValue, start, end] + filter.arguments)
-        guard end > start else { return DailyLocalRead(rows: [], sessionCount: 0) }
-        return try withPool { pool in
+        try withPool { pool in
             try pool.read { db in
-                let rows = try Row.fetchAll(db, sql: """
-                    SELECT \(Self.effectiveProject) AS project,
-                           COALESCE(local_usage_events.model, local_sessions.model) AS model,
-                           MAX(local_usage_events.recorded_at) AS latest,
-                           SUM(local_usage_events.input_tokens) AS input_tokens,
-                           SUM(local_usage_events.output_tokens) AS output_tokens,
-                           SUM(local_usage_events.cache_creation_tokens) AS cache_creation_tokens,
-                           SUM(COALESCE(local_usage_events.cache_creation_1h_tokens, 0))
-                               AS cache_creation_1h_tokens,
-                           SUM(local_usage_events.cache_read_tokens) AS cache_read_tokens
-                    FROM local_usage_events
-                    JOIN local_sessions
-                        ON local_usage_events.session_id = local_sessions.session_id
-                       AND local_usage_events.tool = local_sessions.tool
-                    WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
-                      AND local_usage_events.recorded_at < ? \(filter.sessions())
-                    GROUP BY \(Self.effectiveProject),
-                             COALESCE(local_usage_events.model, local_sessions.model)
-                    """, arguments: arguments)
-                .map { row in
-                    let latest: Int = row["latest"]
-                    return DailyProjectModelRow(
-                        project: row["project"],
-                        totals: ModelTokenTotals(
-                            model: row["model"],
-                            inputTokens: row["input_tokens"],
-                            outputTokens: row["output_tokens"],
-                            cacheCreationTokens: row["cache_creation_tokens"],
-                            cacheCreation1hTokens: row["cache_creation_1h_tokens"],
-                            cacheReadTokens: row["cache_read_tokens"]),
-                        latestEventAt: Date(timeIntervalSince1970: TimeInterval(latest)))
-                }
-                let surfaces = try Row.fetchAll(db, sql: """
-                    SELECT COALESCE(local_usage_events.surface_bucket,
-                                    local_sessions.surface_bucket) AS bucket,
-                           local_sessions.originator AS originator,
-                           MAX(local_usage_events.recorded_at) AS latest,
-                           SUM(local_usage_events.input_tokens) AS input_tokens,
-                           SUM(local_usage_events.output_tokens) AS output_tokens,
-                           SUM(local_usage_events.cache_creation_tokens) AS cache_creation_tokens,
-                           SUM(COALESCE(local_usage_events.cache_creation_1h_tokens, 0))
-                               AS cache_creation_1h_tokens,
-                           SUM(local_usage_events.cache_read_tokens) AS cache_read_tokens
-                    FROM local_usage_events
-                    JOIN local_sessions
-                        ON local_usage_events.session_id = local_sessions.session_id
-                       AND local_usage_events.tool = local_sessions.tool
-                    WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
-                      AND local_usage_events.recorded_at < ? \(filter.sessions())
-                    GROUP BY COALESCE(local_usage_events.surface_bucket,
-                                      local_sessions.surface_bucket),
-                             local_sessions.originator
-                    """, arguments: arguments)
-                .map { row in
-                    let latest: Int = row["latest"]
-                    return DailySurfaceRow(
-                        bucket: row["bucket"],
-                        originator: row["originator"],
-                        totals: ModelTokenTotals(
-                            model: nil,
-                            inputTokens: row["input_tokens"],
-                            outputTokens: row["output_tokens"],
-                            cacheCreationTokens: row["cache_creation_tokens"],
-                            cacheCreation1hTokens: row["cache_creation_1h_tokens"],
-                            cacheReadTokens: row["cache_read_tokens"]),
-                        latestEventAt: Date(timeIntervalSince1970: TimeInterval(latest)))
-                }
-                let sessions = try Int.fetchOne(db, sql: """
-                    SELECT COUNT(DISTINCT session_id) FROM local_usage_events
-                    WHERE tool = ? AND recorded_at >= ? AND recorded_at < ?
-                      AND (input_tokens + output_tokens
-                           + cache_creation_tokens + cache_read_tokens) > 0
-                      \(filter.events())
-                    """, arguments: arguments) ?? 0
-                return DailyLocalRead(rows: rows, sessionCount: sessions, surfaces: surfaces)
+                try Self.dailyLocalRead(db, tool: tool, since: since, until: until, owner: owner)
             }
         }
+    }
+
+    /// The same, inside a transaction the caller holds.
+    static func dailyLocalRead(_ db: Database, tool: Tool, since: Date, until: Date,
+                               owner: LocalOwner?) throws -> DailyLocalRead {
+        let start = Int(since.timeIntervalSince1970)
+        let end = Int(until.timeIntervalSince1970)
+        guard end > start else { return DailyLocalRead(rows: [], sessionCount: 0) }
+        let filter = LocalOwnerFilter(owner)
+        let arguments = StatementArguments([tool.rawValue, start, end] + filter.arguments)
+        localEventQueryHookForTesting?(.init(kind: .daily, since: start, until: end))
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT \(Self.effectiveProject) AS project,
+                   COALESCE(local_usage_events.model, local_sessions.model) AS model,
+                   MAX(local_usage_events.recorded_at) AS latest,
+                   SUM(local_usage_events.input_tokens) AS input_tokens,
+                   SUM(local_usage_events.output_tokens) AS output_tokens,
+                   SUM(local_usage_events.cache_creation_tokens) AS cache_creation_tokens,
+                   SUM(COALESCE(local_usage_events.cache_creation_1h_tokens, 0))
+                       AS cache_creation_1h_tokens,
+                   SUM(local_usage_events.cache_read_tokens) AS cache_read_tokens
+            FROM local_usage_events
+            JOIN local_sessions
+                ON local_usage_events.session_id = local_sessions.session_id
+               AND local_usage_events.tool = local_sessions.tool
+            WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
+              AND local_usage_events.recorded_at < ? \(filter.sessions())
+            GROUP BY \(Self.effectiveProject),
+                     COALESCE(local_usage_events.model, local_sessions.model)
+            """, arguments: arguments)
+        .map { row in
+            let latest: Int = row["latest"]
+            return DailyProjectModelRow(
+                project: row["project"],
+                totals: ModelTokenTotals(
+                    model: row["model"],
+                    inputTokens: row["input_tokens"],
+                    outputTokens: row["output_tokens"],
+                    cacheCreationTokens: row["cache_creation_tokens"],
+                    cacheCreation1hTokens: row["cache_creation_1h_tokens"],
+                    cacheReadTokens: row["cache_read_tokens"]),
+                latestEventAt: Date(timeIntervalSince1970: TimeInterval(latest)))
+        }
+        localEventQueryHookForTesting?(.init(kind: .daily, since: start, until: end))
+        let surfaces = try Row.fetchAll(db, sql: """
+            SELECT COALESCE(local_usage_events.surface_bucket,
+                            local_sessions.surface_bucket) AS bucket,
+                   local_sessions.originator AS originator,
+                   MAX(local_usage_events.recorded_at) AS latest,
+                   SUM(local_usage_events.input_tokens) AS input_tokens,
+                   SUM(local_usage_events.output_tokens) AS output_tokens,
+                   SUM(local_usage_events.cache_creation_tokens) AS cache_creation_tokens,
+                   SUM(COALESCE(local_usage_events.cache_creation_1h_tokens, 0))
+                       AS cache_creation_1h_tokens,
+                   SUM(local_usage_events.cache_read_tokens) AS cache_read_tokens
+            FROM local_usage_events
+            JOIN local_sessions
+                ON local_usage_events.session_id = local_sessions.session_id
+               AND local_usage_events.tool = local_sessions.tool
+            WHERE local_usage_events.tool = ? AND local_usage_events.recorded_at >= ?
+              AND local_usage_events.recorded_at < ? \(filter.sessions())
+            GROUP BY COALESCE(local_usage_events.surface_bucket,
+                              local_sessions.surface_bucket),
+                     local_sessions.originator
+            """, arguments: arguments)
+        .map { row in
+            let latest: Int = row["latest"]
+            return DailySurfaceRow(
+                bucket: row["bucket"],
+                originator: row["originator"],
+                totals: ModelTokenTotals(
+                    model: nil,
+                    inputTokens: row["input_tokens"],
+                    outputTokens: row["output_tokens"],
+                    cacheCreationTokens: row["cache_creation_tokens"],
+                    cacheCreation1hTokens: row["cache_creation_1h_tokens"],
+                    cacheReadTokens: row["cache_read_tokens"]),
+                latestEventAt: Date(timeIntervalSince1970: TimeInterval(latest)))
+        }
+        localEventQueryHookForTesting?(.init(kind: .daily, since: start, until: end))
+        let sessions = try Int.fetchOne(db, sql: """
+            SELECT COUNT(DISTINCT session_id) FROM local_usage_events
+            WHERE tool = ? AND recorded_at >= ? AND recorded_at < ?
+              AND (input_tokens + output_tokens
+                   + cache_creation_tokens + cache_read_tokens) > 0
+              \(filter.events())
+            """, arguments: arguments) ?? 0
+        return DailyLocalRead(rows: rows, sessionCount: sessions, surfaces: surfaces)
     }
 }

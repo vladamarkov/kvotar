@@ -29,7 +29,7 @@ pull request.
    stop is worked out from it whenever a reading was in Over quota or Spend control, whatever the
    notification switches say. This answers the History window's
    open question on what counts as a recorded block
-   ([History window](history.md#questions-for-owner)): both states count, and the record does
+   ([History window](history.md#decided), ruling 23): both states count, and the record does
    not depend on a notification. Reason: with **Notify me ▸ Over quota** off, History said there
    were no blocks, and a Spend control stop never appeared at all.
 2. **Nobody is asked about a single stop.** There is no card in the popover, no question on a
@@ -69,9 +69,9 @@ pull request.
 
 This page is the specification for one piece of work, agreed with the maintainer and built on one branch,
 in two parts, both now built. It travels with the code. A block is read from the stop record of
-reading runs, whatever the notification switches say; an `over_quota` notification row is a block
-only where it has no `beside_runs` mark, from before the update or an older build
-([History window](history.md#hard-blocks)). The Plan
+reading runs, whatever the notification switches say. Old `over_quota` notification rows with no
+`beside_runs` mark were blocks too until the one-page History window, which reads the stop record
+only ([History window](history.md#what-went-away)). The Plan
 check reads with its window closed too, so the popover line can show before the window is ever
 opened.
 
@@ -100,7 +100,7 @@ What this page does **not** own:
 |---|---|
 | When a tool is in Over quota or Spend control, and what a block episode is | [State](state.md#blocks-are-episodes) |
 | The Over quota and Spend control banners | [notifications](notifications.md) |
-| The Hard blocks mode's layout, its hour chart and pattern note | [History window](history.md#hard-blocks) |
+| How History shows stops (its `Unavailable` row and headline) | [History window](history.md#the-limits-table) |
 | How quota windows are folded into outcomes | [History window](history.md#the-quota-window-outcome-fold) |
 | Reading session logs, and what is never decoded or stored | [Local usage](local-usage.md) |
 | Token prices and the estimated token value | [Estimated value](estimated-value.md) |
@@ -210,11 +210,12 @@ History's weekly fold reads the secondary rows beside `quota_series`
 
 ### Old rows and an older build
 
-- **An account's record starts with its first run; blocks before it come from notification rows.**
-  No old row is copied in and there is no cutover setting. Every `notification_events` row a build
-  with runs writes carries `beside_runs` = 1; History is to show an `over_quota` row only when the
-  mark is empty ([notifications](notifications.md)). So rows from before the update, and from an
-  older build used later, still show, and a block is never counted twice.
+- **An account's record starts with its first run.** No old row is copied in and there is no
+  cutover setting. Every `notification_events` row a build with runs writes carries
+  `beside_runs` = 1 ([notifications](notifications.md)). The old History modes showed an
+  `over_quota` row only when the mark was empty, so blocks from before the update, and from an
+  older build used later, showed there. The one-page History window reads no notification row:
+  its stops come from the runs alone, so a block before the first run is not shown.
 - **Going back to an older build** leaves the runs alone. It adds none, so the time is a gap.
 - **An end of the saved resets or of the monthly units counts only when its time is the run's own**
   first or last reading. An older build extends a run by column name and leaves both columns as
@@ -301,8 +302,8 @@ off) access is closed, and a closing starts, on the day access closed. If they p
 open again.
 
 **Counting** (built, Part A2). A period holds each closing that starts in it. A stop with one or more of
-them counts once. Each closing marks its own day, and its length belongs to that day and that recap
-week. Any slice (the period, a day, a recap week) cuts the closings first and then counts stops, and a
+them counts once. Each closing marks its own day, and its length belongs to that day. Any slice (a
+period, a day, a week) cuts the closings first and then counts stops, and a
 stop with no closing in the slice shows there only if it never closed and began there.
 (`HistoryReport.LimitBlock.sliced(from:until:)`, `HistoryReportReader.recordedBlocks`; tests
 `HistoryStopRecordTests`)
@@ -318,15 +319,16 @@ known. A stop that continued on usage credits is listed and marked as such. A ro
 
 ### What changes in History
 
-**Built (Part A2).** The rows, the copy and the coverage note are on the
-[History window](history.md#hard-blocks-read-the-stop-record) page.
+**Built (Part A2)** for the old Hard blocks mode. The one-page History window that replaced it
+reads the record the same way and shows it as its `Unavailable` row
+([History window](history.md#the-limits-table)); the bullets below say what A2 changed.
 
 - **How History reads the record.** For each account the owner rule names, its runs in id order from
   the nearest clear run (by id) before the first run that can overlap the period (the lowest id
   ending at or after its start), so a stop that began earlier is read whole; ids, not times, find
   the edge, because a clock correction can write an earlier time after a later one. With no clear
   run before it, from the account's first run. `StopReader` works out the
-  stops; History only cuts them to the period, and to a day or a recap week. The report also
+  stops; History only cuts them to the period. The read also
   carries the time of the account's first run that can be read, where its record begins.
   (`SQLiteStore.stopRecordRuns`, `firstRunAt`; `HistoryReportReader.recordedBlocks`)
 
@@ -337,12 +339,13 @@ known. A stop that continued on usage credits is listed and marked as such. A ro
 - **The block rows, the count of blocks and the blocked days change source together.** One read
   feeds all three today. A stop that continued on credits is a row marked as such, and is in
   neither the count nor the blocked days until credits stop paying.
-- **Nothing else in History changes** but the past readings in Explore quota
+- **Nothing else in History changed** but the past readings in Explore quota
   ([What it feeds](#what-it-feeds)). It asks nothing, and it gets no new
   mode. Reason (maintainer, 2026-12-12): the plan check is a place for a decision, not a look
   back, and it is kept apart from the History window.
-- **Blocks from before the record began** are still read from notification rows: those without the
-  `beside_runs` mark ([Old rows and an older build](#old-rows-and-an-older-build)).
+- **Blocks from before the record began** were read from notification rows without the
+  `beside_runs` mark ([Old rows and an older build](#old-rows-and-an-older-build)) until the
+  one-page History window, which reads the stop record only.
 - **History shows the stops of the account it shows,** by the owner rule its other quota rows
   follow ([storage](storage.md#accounts)). Another account's stops are never listed or counted.
 
@@ -397,7 +400,7 @@ early look under What it feeds is Part B's. The rules each import follows are un
   hold what Kvotar polled. Each row keeps the time on the line, the two windows as read, the
   plan, and the account its session belongs to
   ([local usage](local-usage.md#sessions-by-account)). Reason: History keeps two kinds of evidence
-  with different reach apart ([History window](history.md#why-it-exists)); a third kind gets
+  with different reach apart ([History window](history.md#whose-history-it-is)); a third kind gets
   the same treatment.
 - **No content is read.** The fields are numbers, a plan name and an account identifier. The
   rules on what is never decoded or stored are unchanged
@@ -416,19 +419,22 @@ early look under What it feeds is Part B's. The rules each import follows are un
 
 ### What it feeds
 
-- **Explore quota shows past readings for the time before watching began** (built;
-  [History](history.md#past-limit-readings)), so a new install shows earlier windows, and they
+- **History counts past readings for the time before watching began** (built for the old Explore
+  quota mode; the one-page window counts them as earlier readings,
+  [History](history.md#one-record-many-dates)), so a new install shows earlier windows, and they
   join Kvotar's own older readings in the plan check's
-  [early look](#the-first-weeks-and-thin-records). Kvotar's own
-  windows never change: a past reading joins one only where the fold would have joined it, and
-  the rest are folded into past windows of their own. A window from Codex's logs is marked
-  `From Codex's own records` wherever its detail shows.
+  [early look](#the-first-weeks-and-thin-records). A past reading joins one of Kvotar's own
+  windows only where the fold would have joined it, and the rest are folded into past windows of
+  their own. Joining can raise that window's peak and give it a hit: a week Kvotar saw at 62 %
+  reads 100 % where a past reading in it did (`HistoryLimitWindowsTests.testAnEarlierHitAndAnEarlierQuietWeekAreTwoFinishedWeeks`).
+  It never adds a stop. The old Explore quota mode marked a window
+  from Codex's logs `From Codex's own records`; the one-page window has no window detail to mark.
 - **Past readings come only from hours the developer was working,** or had the desktop app open.
   An idle stretch has none. A
   window is drawn from what was read and is marked partly seen by the fold's existing rule; no
   reading is invented between two sessions.
 - **A past run-out is shown, not recorded as a stop.** A past window that reached 100 % is a
-  run-out in Explore quota and in the plan check's early look. It gets no row in the stop record,
+  high reading in History and a run-out in the plan check's early look. It gets no row in the stop record,
   because Kvotar was not there.
 
 ### What is imported from the Claude desktop app
@@ -652,7 +658,7 @@ stopping you`.
   suggestion; the current block is still shown. A model's limit, gone from or new in every reading
   the account sent, is open for that model alone: nothing is suggested about it, and no
   conclusion says the plan fits. The existing plan-change rule only recognises two names trading places
-  ([History window](history.md#the-30-day-report)), so this one is new.
+  ([History window](history.md#account-changes)), so this one is new.
 - **What ends the evidence:** any plan field (the name, the tier or the seat) that changed and held
   for the same 24 hours, or a settled change in which limits the account has. Counting then starts
   again, at the first answer that held the change; an answer to the question given before the
@@ -1384,12 +1390,11 @@ Part A1:
 Part A2:
 
 - `Storage/SQLiteStore+ReadingRuns.swift`: `stopRecordRuns`, `firstRunAt`;
-  `Storage/SQLiteStore+History.swift`: `limitHits` reads only unmarked rows;
   `History/HistoryReportReader.swift`: `recordedBlocks`; `History/HistoryReport.swift`:
-  `LimitBlock` (a recorded stop or an old row, `sliced(from:until:)`), `countedBlocks`,
-  `firstRunAt`; the History copy in `HistoryDisplay+Experience.swift`, `+Recap.swift`,
-  `+Quota.swift` ([History window](history.md#hard-blocks-read-the-stop-record)).
-- Tests: `HistoryStopRecordTests`, `HistoryExperienceStopRecordTests`,
+  `LimitBlock` (a recorded stop, `sliced(from:until:)`); the stop rows Plan Check prints in
+  `HistoryDisplay+StopRows.swift`. The old modes' copy went with them
+  ([History window](history.md#what-went-away)).
+- Tests: `HistoryStopRecordTests`, `HistoryStopRowsTests`,
   `SQLiteStoreAccountsTests.testHistoryReadersGivenAnOwnerReturnOnlyItsRows`.
 
 Part B1, the imports:
@@ -1408,19 +1413,15 @@ Part B1, the imports:
 - `App/PollCoordinator.swift`: `runCodexPastLimitImport` after the launch backfill,
   `startClaudePastLimitImport` after a written Claude reading with a proven owner;
   `cancelPastLimitImports`, which `App/QuitEventWrite.swift` calls before the quit event is queued.
-- History: Core `History/PastLimitHistory.swift` (past windows, earlier readings of own windows,
-  the hourly dots, where Claude's limit history starts), `HistoryReportReader.pastLimitHistory`,
-  `ToolReport.pastLimits`; UI `HistoryDisplay+Quota.swift` and `HistoryQuotaChart.swift`;
-  `Previews/PastLimitFixtures.swift` for the previews and the `fixture-past-*` snapshots.
+- History: the old Explore quota mode read them through `PastLimitHistory`, which went with it; the
+  one-page window reads them as earlier readings (`SQLiteStore.readHistoryEvidence`,
+  `HistoryLimitWindows`; [History](history.md#one-record-many-dates)).
 - Tests: `PastLimitImportTests`, `SQLiteStorePastLimitReadingsMigrationTests`,
   `CodexPastLimitsTests`, `CodexPastLimitsSweepTests`, `ClaudePastLimitsTests`,
   `ClaudePastLimitsAdapterTests`, `ClaudeAppPresenceTests.testABoundedReadTellsAbsentApart`,
   `PastLimitImportCoordinatorTests`, `ClaudePastLimitImportCoordinatorTests`, both
   `NoContentStoredTests`' past-limit tests,
   `DiagnosticsBundleTests.testThePastReadingsTravelInTheExtendedCopyOnly`,
-  `PastLimitHistoryTests`, `HistoryReportReaderTests.testPastReadingsChangeOnlyPastLimits`,
-  `HistoryExperiencePastLimitsTests`, `HistoryExperienceQuotaTests.testLinksUseOwnWindowsOnly`,
-  `HistoryViewModelNavigationTests.testARecapLinkPinsAnOwnWindowNotAPastOne`,
+  `HistoryLimitWindowsTests` (earlier readings),
   `PastLimitImportTests.testALargeImportChecksForAQuitAsItGoes`,
-  `HistoryViewModelSelectionTests.testADotSelectsNothing`,
   `DisplayFormatterTests.testHugePercentsAreWrittenSafely`.

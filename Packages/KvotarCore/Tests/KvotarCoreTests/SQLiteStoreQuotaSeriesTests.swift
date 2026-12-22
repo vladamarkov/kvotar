@@ -363,26 +363,4 @@ final class SQLiteStoreQuotaSeriesTests: XCTestCase {
 
     // MARK: The weekly history read (STEP_227)
 
-    func testSecondaryRangeReadsOnlyRowsWithAWeeklyHalfOpen() async throws {
-        let weeklyReset = base.addingTimeInterval(604_800)
-        try await store.writePoll(snapshot: snapshot(pct: 5, resetsAt: resetsAt), now: base)
-        try await store.writePoll(
-            snapshot: windowedSnapshot(pct: 6, resetsAt: resetsAt, secondaryPct: 31,
-                                       secondaryResetsAt: weeklyReset, secondaryWidth: nil),
-            now: base.addingTimeInterval(120))
-        try await store.writePoll(
-            snapshot: windowedSnapshot(pct: 7, resetsAt: resetsAt, secondaryPct: 33,
-                                       secondaryResetsAt: weeklyReset, secondaryWidth: 604_800),
-            now: base.addingTimeInterval(240))
-
-        let rows = try await store.quotaSeriesSecondaryRange(
-            tool: .claude, since: base, until: base.addingTimeInterval(240))
-        XCTAssertEqual(rows.map(\.usedPct), [31], "no-weekly rows skipped, `until` excluded")
-        XCTAssertEqual(rows.first?.resetsAt, weeklyReset)
-        XCTAssertNil(rows.first?.windowSeconds, "an unstated width stays unstated")
-
-        let codex = try await store.quotaSeriesSecondaryRange(
-            tool: .codex, since: base, until: base.addingTimeInterval(600))
-        XCTAssertEqual(codex, [])
-    }
 }

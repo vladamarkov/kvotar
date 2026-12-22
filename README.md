@@ -86,17 +86,18 @@ If you cannot find the menu-bar item, open Kvotar again from Applications to bri
 
   <img src="docs/images/local-activity.png" width="340" alt="The popover's local activity for today: Claude Code, 49.3M tokens in 6 sessions, a recent local rate of about 422 tokens per minute and a 97% cache hit. Top projects by observed tokens: kvotar, 49.3M, split into opus-5-5 at 35.6M and fable-5-1 at 13.6M. Estimated value at published API rates: $34.50 today, $162.59 over 7 days, $1685.00 over 30 days.">
 
-- **Look back at your week.** History brings together a weekly recap, quota history, local
-  usage breakdowns and recorded hard blocks, across a 30-day view.
+- **Look back.** History is one page for the last 7 days, 30 days or 12 months: the limits
+  reached and the times a tool was unavailable, and the work done with its estimated value and a
+  calendar of active days, for Claude and Codex side by side.
 
 > **Illustrative example:** You have about 40 minutes of estimated runway, but the limit resets
 > in 1 hour 52 minutes. If that limit blocks further requests, continuing at the same pace could
 > leave you waiting about 72 minutes. An early warning gives you time to adjust. Runway changes
 > with usage; it does not predict when your task will finish.
 
-History answers questions such as: *Which projects used the most tokens? How much quota was left
-at reset? When did I hit a limit?* Weekly recaps cover completed Monday–Sunday weeks and link to
-the records behind their observations.
+History answers questions such as: *How often did a limit get in my way? How close did each limit
+come? How much work did I do, and on which days?* Whether your plan fits is Plan Check's question,
+one link away.
 
 ## Understanding the numbers
 
@@ -110,8 +111,8 @@ estimate does not mean you have unlimited quota.
 perspective; the result is not your subscription charge, actual spending or money saved.
 
 **History depends on what was recorded.** Local usage can be recovered from existing session logs.
-Quota history builds while Kvotar is running. The 30-day view is a reporting period, not a
-data-deletion schedule. See [storage and retention](docs/spec/storage.md).
+Quota history builds while Kvotar is running. History's periods are views of what was recorded,
+not a data-deletion schedule. See [storage and retention](docs/spec/storage.md).
 
 ## Privacy
 
@@ -148,8 +149,11 @@ you to sign in again, do that there. Kvotar picks up the renewed credential on a
 Kvotar window, the **⋯** button opens the same menu. Choose **Welcome to Kvotar…** to revisit the
 walkthrough.
 
-**Missing hard blocks in History?** Kvotar records these through its **Notify me → Over quota**
-group. Blocks that happened while that group was off are not recorded there.
+**History has no limits from before you installed Kvotar?** Local usage is read back from existing
+session logs. Kvotar's own limit readings and its record of when access closed start when it began
+watching an account. Weekly readings a tool kept from before then can reach further back and can
+show a week that reached 100%, but never a time access was closed. The page says where each kind
+of record starts.
 
 - Bugs and ideas: [GitHub Issues](https://github.com/vladamarkov/kvotar/issues).
 - Private questions and diagnostics: [hello@kvotar.com](mailto:hello@kvotar.com).
