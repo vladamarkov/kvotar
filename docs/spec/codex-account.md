@@ -480,7 +480,7 @@ Code that reads the plan:
 | Monthly supplement gate (`enterprise`, `business`, case-insensitive) | Whether a window-less app-server reply also asks the web endpoint | This page (Decided 2) |
 | `QuotaSnapshot.isLowAllowanceShape` | Rate-derived states off | [state.md](state.md) |
 | `DisplayFormatter.planDisplayName` | The plan badge; Codex `team` reads `Business` (Claude's `team` stays `Team`); the stored value stays `team` | [account summary](account-summary.md#plan-badge-and-email) |
-| `DisplayFormatter.planChangeName` | History's "Plan changed" row: the raw value, except Codex `team`, which reads `Business` | [History](history.md) |
+| `DisplayFormatter.planChangeName` | History's `Changes` row and plan counts: the raw value, except Codex `team`, which reads `Business` | [History](history.md#the-limits-table) |
 | `DisplayFormatter.codexCreditsSpend` | The Codex credits and spend section (Enterprise only) | [Credits and monthly limits](credits-and-monthly-limits.md) |
 | `DisplayFormatter.isOrganizationPlan` | "Organization pays" wording on the value note | [Estimated value](estimated-value.md) |
 | `DiscontinuityDetector` (`plan_changed`, damped by `PlanChangeStability`) | Records a plan change; suppresses `early_reset` in that comparison | [quota-readings.md](quota-readings.md#resets), [storage](storage.md) |

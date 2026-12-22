@@ -105,6 +105,9 @@ targets:
       - path: App/PlanCheckSaving.swift
       # One read: the result with the account's email and the popover's plan name.
       - path: App/PlanCheckLoading.swift
+      # The History window: one window, dark, opened on `30 days`, loaded once per open or focus,
+      # shown through a seam that puts nothing on screen.
+      - path: App/HistoryWindowController.swift
       - path: AppTests
     dependencies:
       - package: KvotarCore

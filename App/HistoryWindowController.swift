@@ -12,69 +12,173 @@ import KvotarUI
 /// brings it to the front. Flipping to `.regular` would grow a dock icon and an app menu on the
 /// first report, which changes the app's character for something that needs neither.
 ///
-/// The report is recomputed on every open and on every focus (`didBecomeKey`), so a first-launch
-/// window fills in as the STEP_95 backfill sweep lands rows behind it — nothing waits on the sweep.
+/// It shows the History page (docs/spec/history.md, "The page"), dark on every Mac. While open
+/// it holds the three periods' pages (`HistoryPageViewModel`): new rows make them stale and they
+/// are read again quietly, so a first-launch window fills in as the STEP_95 backfill sweep lands
+/// rows behind it. Closing drops them.
 @MainActor
 final class HistoryWindowController: NSObject, NSWindowDelegate {
-    private let viewModel: HistoryViewModel
+    let viewModel: HistoryPageViewModel
     private var window: NSWindow?
+    /// The page's Plan Check link.
+    var onOpenPlanCheck: () -> Void = {}
 
-    init(load: @escaping () async -> HistoryReport?) {
-        self.viewModel = HistoryViewModel(load: load)
+    /// Puts the window in front. Tests record instead, so no window reaches the screen.
+    private let present: (NSWindow) -> Void
+
+    /// How long a burst of writes is gathered into one "records changed".
+    private let coalesce: Duration
+    private var pendingChange: Task<Void, Never>?
+
+    init(load: @escaping HistoryPageViewModel.Load,
+         today: @escaping () -> Date = { Calendar.current.startOfDay(for: Date()) },
+         coalesce: Duration = .milliseconds(1_500),
+         present: @escaping (NSWindow) -> Void = { window in
+             NSApp.activate(ignoringOtherApps: true)
+             window.makeKeyAndOrderFront(nil)
+         }) {
+        self.viewModel = HistoryPageViewModel(load: load, today: today)
+        self.coalesce = coalesce
+        self.present = present
         super.init()
     }
 
-    func show(destination: HistoryDestination? = nil) {
+    var windowForTesting: NSWindow? { window }
+
+    /// Opens the page on `30 days`: every open is the ordinary one (docs/spec/history.md,
+    /// "The period").
+    func show() {
         let window = self.window ?? makeWindow()
         self.window = window
-        // Every ordinary open starts on Summary · All with the model's own day selection
-        // (REV-84 §2). Deliberately not in `windowDidBecomeKey`: re-focusing an open window is a
-        // reload, not an open, and must keep the reader's place — which is also what keeps an
-        // explicit destination (STEP_178) from being discarded on the next focus.
-        viewModel.prepareForOpen(destination: destination)
-        viewModel.reload()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        Self.keepMinimum(window)
+        // Every way in opens on `30 days`; a page already held swaps in at once.
+        viewModel.open()
+        present(window)
     }
 
-    /// The rows changed for the same account (past sessions got their owners): an open window
-    /// loads again, keeps the reader's place and what it shows until the load lands. A closed one
-    /// loads at its next open anyway.
-    func refreshIfOpen() {
-        guard window?.isVisible == true else { return }
-        viewModel.reloadAfterChange()
+    /// Wires both ways in to `show`: the status-item menu item, and the popover's footer
+    /// `History ›`. The footer first closes the active quota surface, popover or window: a
+    /// transient popover, or a window, left behind a new key window is a stale sheet the user
+    /// must dismiss separately (STEP_204). History keeps its own controller and is not routed by
+    /// the presenter (REV-99 §2.3a).
+    func connect(menuItem: inout (() -> Void)?, popover: AppViewModel,
+                 closeActiveSurface: @escaping () -> Void) {
+        menuItem = { [weak self] in self?.show() }
+        popover.onOpenHistory = { [weak self] in
+            closeActiveSurface()
+            self?.show()
+        }
     }
 
-    /// The tool's account changed: the previous account's content leaves the window, open or
-    /// not, and an open one loads again, keeping the reader's place.
+    /// Rows the page reads were written. A burst is gathered into one: an open window then reads
+    /// its pages again, keeping the reader's place and what it shows until each lands. A closed
+    /// one holds nothing and reads at its next open.
+    ///
+    /// The write is counted at once, so a read that starts after it is known to include it; the
+    /// worker is let go on it when the burst's time is up. A read that began after the write has
+    /// used it, and is not repeated for it.
+    func recordsChanged() {
+        guard viewModel.isOpen else { return }
+        viewModel.noteRecordsChanged()
+        guard pendingChange == nil else { return }
+        pendingChange = Task { [weak self, coalesce] in
+            try? await Task.sleep(for: coalesce)
+            guard let self, !Task.isCancelled else { return }
+            self.pendingChange = nil
+            self.viewModel.releaseChanges()
+        }
+    }
+
+    /// What the coordinator tells the window, wired in one place for the app and its tests.
+    func listen(to coordinator: PollCoordinator) {
+        coordinator.onAccountActivated = { [weak self] in self?.accountChanged() }
+        // The imported weeks are read by the Plan check at once: an open History shows them too.
+        coordinator.onPastReadingsImported = { [weak self] _ in self?.recordsChanged() }
+        // Every committed write the page reads (a poll, local ingestion, Codex's stop evidence, a
+        // backfill, owners assigned) makes its held pages stale: one notice each, from the
+        // coordinator. A turn of the clock may start a new local day.
+        coordinator.onHistoryRecordsChanged = { [weak self] in self?.recordsChanged() }
+        coordinator.onHistoryDayMayHaveChanged = { [weak self] in self?.dayMayHaveChanged() }
+        // A pass that starts holding local reads takes the window's content away, as an account
+        // change does; the load that follows waits for the pass.
+        coordinator.onOwnerPassHoldStarted = { [weak self] in self?.accountChanged() }
+    }
+
+    /// The local day may have turned (a wake, midnight, a clock or zone change).
+    func dayMayHaveChanged() {
+        viewModel.checkDay()
+    }
+
+    /// The tool's account changed: the previous account's pages leave the window at once, and
+    /// an open one reads again, keeping the reader's period.
     func accountChanged() {
-        viewModel.accountChanged(reload: window?.isVisible == true)
+        pendingChange?.cancel()
+        pendingChange = nil
+        viewModel.accountChanged()
     }
 
     private func makeWindow() -> NSWindow {
-        let hosting = NSHostingController(rootView: HistoryView(viewModel: viewModel))
+        let hosting = NSHostingController(rootView: HistoryPageView(viewModel: viewModel, onOpenPlanCheck: { [weak self] in
+            self?.onOpenPlanCheck()
+        }))
+        // The window's size follows the frame below, never the page's content.
+        hosting.sizingOptions = []
         let window = NSWindow(contentViewController: hosting)
-        window.title = "History"
+        window.title = HistoryDisplay.pageTitle
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        // Wide enough for the STEP_115 two-column block layout to appear on first open; the
-        // 560-pt minimum below still lays out in one column.
+        // The page is dark on every Mac; the title bar and the switch follow it.
+        window.appearance = NSAppearance(named: .darkAqua)
+        // Two tool columns side by side on first open; at the 560-pt minimum every line wraps
+        // inside its cell.
         window.setContentSize(NSSize(width: 860, height: 640))
-        window.minSize = NSSize(width: 560, height: 420)
+        window.contentMinSize = Self.minimumContent
         // The window is a long-lived singleton: closing hides it, and the next `show()` brings the
         // same instance back with a fresh report. Releasing on close would leave `self.window`
         // dangling and the next open would touch a freed object.
         window.isReleasedWhenClosed = false
         window.center()
-        window.setFrameAutosaveName("Kvotar.History")
+        // A new name: the frame saved by the earlier History window is ignored once, and the page
+        // opens at 860 × 640; later moves and resizes are remembered under this one.
+        window.setFrameAutosaveName(Self.frameName)
         window.delegate = self
         return window
     }
 
+    static let frameName = "Kvotar.HistoryPage"
+
+    /// The least content the page is laid out for, title bar not counted.
+    static let minimumContent = NSSize(width: 560, height: 420)
+
+    /// A frame restored from an older save, or set in code, can be smaller than the minimum:
+    /// grown back to it, keeping its top-left corner.
+    private static func keepMinimum(_ window: NSWindow) {
+        let content = window.contentRect(forFrameRect: window.frame)
+        guard content.width < minimumContent.width || content.height < minimumContent.height else { return }
+        let grown = NSRect(x: content.minX, y: content.maxY - max(content.height, minimumContent.height),
+                           width: max(content.width, minimumContent.width),
+                           height: max(content.height, minimumContent.height))
+        window.setFrame(window.frameRect(forContentRect: grown), display: false)
+    }
+
     // MARK: NSWindowDelegate
 
-    /// Focus is a reopen: whatever the sweep or the live watchers landed since the last look is
-    /// picked up here.
+    /// A focus checks the local day and tries again a page that could not be read; fresh pages
+    /// are not read again.
     func windowDidBecomeKey(_ notification: Notification) {
-        viewModel.reload()
+        viewModel.focus()
+    }
+
+    /// A resize stops at the minimum content size.
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        let least = sender.frameRect(forContentRect: NSRect(origin: .zero, size: Self.minimumContent)).size
+        return NSSize(width: max(frameSize.width, least.width), height: max(frameSize.height, least.height))
+    }
+
+    /// Closing hides the window: the running read and the held pages are dropped; nothing is
+    /// read until the next open.
+    func windowWillClose(_ notification: Notification) {
+        pendingChange?.cancel()
+        pendingChange = nil
+        viewModel.close()
     }
 }

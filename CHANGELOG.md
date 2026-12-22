@@ -13,6 +13,10 @@ the line of their change.
   window has ended, unless a balance or a block outlives that window (a monthly balance keeps its
   percentage, a spent weekly stays red), and a reading Kvotar took back stays taken back when the
   bar is redrawn.
+- History is now one page with a period switch (7 days, 30 days, 12 months): the limits each tool
+  reached and the times it was unavailable, the work done with its estimated value and a square
+  for each active day, for Claude and Codex side by side, and a link to Plan Check. The four modes
+  and their charts are gone. `N more projects` on Today now opens the list in place.
 
 ## [0.3.0 beta.18 (27)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.18) — 2026-12-22
 

@@ -73,8 +73,28 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         try await store.writePoll(snapshot: snapshot, now: at)
     }
 
-    private func toolReport(_ report: HistoryReport) throws -> HistoryReport.ToolReport {
-        try XCTUnwrap(report.tools.first { $0.tool == tool })
+    /// The History page's 30-day range, in UTC.
+    private var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }
+
+    /// The page's limit facts of the tool under test, for the 30 days to `now`.
+    private func limits(_ reader: HistoryReportReader) async -> HistoryLimitFacts {
+        await reader.limitFacts(tool: tool, from: now.addingTimeInterval(-30 * 86_400), until: now,
+                                calendar: utc)
+    }
+
+    /// The highest reading of each 5-hour window the page's limit facts hold, oldest first.
+    private func fiveHourPeaks(_ reader: HistoryReportReader) async -> [Double] {
+        await limits(reader).windows.filter { $0.limit == .fiveHour }.map(\.peak)
+    }
+
+    /// The page's work facts of the tool under test, for the 30 days to `now`.
+    private func work(_ reader: HistoryReportReader) async -> HistoryWorkFacts {
+        await reader.workFacts(tool: tool, from: now.addingTimeInterval(-30 * 86_400), until: now,
+                               calendar: utc)
     }
 
     // MARK: The legacy read
@@ -194,23 +214,21 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         // Reconnected to B; B's first reading lands three hours later: one row, the switch's.
         try await reconnect(store, day: 1, to: b)
         try await claudeReading(store, b, used: 20, day: 1, minute: 180)
-        var full = await reader.report(now: now)
-        var report = try XCTUnwrap(full.tools.first { $0.tool == .claude })
-        XCTAssertEqual(report.accountChanges.map(\.kind), [.accountSwitched])
+        tool = .claude
+        let changes = await limits(reader).changes.map(\.kind)
+        XCTAssertEqual(changes, [.accountSwitched])
 
         // Reconnected to A, but the next switch, a minute later, arrives at C: both rows stay.
         try await reconnect(store, day: 2, to: a)
         try await claudeReading(store, c, used: 30, day: 2, minute: 1)
-        full = await reader.report(now: now)
-        report = try XCTUnwrap(full.tools.first { $0.tool == .claude })
-        XCTAssertEqual(report.accountChanges.map(\.kind),
+        let withReconnect = await limits(reader).changes.map(\.kind)
+        XCTAssertEqual(withReconnect,
                        [.accountSwitched, .accountRebound, .accountSwitched])
 
         // A later switch back to A is not the one the reconnect led to: the reconnect stays.
         try await claudeReading(store, a, used: 40, day: 3)
-        full = await reader.report(now: now)
-        report = try XCTUnwrap(full.tools.first { $0.tool == .claude })
-        XCTAssertEqual(report.accountChanges.map(\.kind),
+        let withLaterSwitch = await limits(reader).changes.map(\.kind)
+        XCTAssertEqual(withLaterSwitch,
                        [.accountSwitched, .accountRebound, .accountSwitched, .accountSwitched])
     }
 
@@ -228,20 +246,19 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         try await claudeReading(store, b, used: 20, day: 1)
         // A reconnect that changed nothing Kvotar could see: no switch follows it.
         try await reconnect(store, day: 2)
-        var full = await reader.report(now: now)
-        var report = try XCTUnwrap(full.tools.first { $0.tool == .claude })
-        XCTAssertEqual(report.accountChanges.map(\.kind), [.accountSwitched, .accountRebound])
+        tool = .claude
+        let changes = await limits(reader).changes.map(\.kind)
+        XCTAssertEqual(changes, [.accountSwitched, .accountRebound])
 
         // A reconnect followed a minute later by the switch it led to: one row.
         try await reconnect(store, day: 3)
         try await claudeReading(store, a, used: 30, day: 3, minute: 1)
-        full = await reader.report(now: now)
-        report = try XCTUnwrap(full.tools.first { $0.tool == .claude })
-        XCTAssertEqual(report.accountChanges.map(\.kind),
+        let withSwitch = await limits(reader).changes.map(\.kind)
+        XCTAssertEqual(withSwitch,
                        [.accountSwitched, .accountRebound, .accountSwitched])
     }
 
-    // MARK: The report
+    // MARK: The page's limit facts
 
     func testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast() async throws {
         for tool in Tool.allCases {
@@ -254,17 +271,20 @@ final class HistoryReportReaderAccountTests: XCTestCase {
             try await write(store, business, used: 70, day: 2)
 
             // Business is live: none of the old rows, none of Personal's.
-            var report = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(report.quotaWindows.map(\.highWaterPct), [70])
-            XCTAssertTrue(report.accountIdentified)
-            XCTAssertEqual(report.accountChanges.filter { $0.kind == .accountSwitched }.count, 1,
+            let peaks = await fiveHourPeaks(reader)
+            XCTAssertEqual(peaks, [70])
+            let owner = try await store.historyOwner(tool: tool)
+            XCTAssertTrue(owner.accountIdentified)
+            let switches = await limits(reader).changes.filter { $0.kind == .accountSwitched }.count
+            XCTAssertEqual(switches, 1,
                            "a switch shows under either account")
 
             // Back to Personal, the adopter: the old rows are shown.
             try await write(store, personal, used: 35, day: 3)
-            report = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(report.quotaWindows.map(\.highWaterPct), [20, 30, 35])
-            XCTAssertEqual(report.accountChanges.filter { $0.kind == .accountSwitched }.count, 2)
+            let adopterPeaks = await fiveHourPeaks(reader)
+            XCTAssertEqual(adopterPeaks, [20, 30, 35])
+            let bothSwitches = await limits(reader).changes.filter { $0.kind == .accountSwitched }.count
+            XCTAssertEqual(bothSwitches, 2)
 
             // The forecast reads Personal's own rows only.
             let seed = try await store.readForecastSeedSamples(tool: tool, since: base,
@@ -298,20 +318,15 @@ final class HistoryReportReaderAccountTests: XCTestCase {
                 XCTFail("the lookup should fail without known_accounts")
             } catch {}
 
-            let report = try toolReport(await reader.report(now: now))
-            XCTAssertTrue(report.quotaWindows.isEmpty, "\(report.quotaWindows.map(\.highWaterPct))")
-            XCTAssertTrue(report.weeklyLimits.isEmpty)
-            XCTAssertTrue(report.limitBlocks.isEmpty)
-            XCTAssertTrue(report.accountChanges.isEmpty)
-            XCTAssertNil(report.watchingSince)
-            XCTAssertTrue(report.projects.isEmpty, "\(report.projects.map(\.name))")
-            XCTAssertTrue(report.topSessions.isEmpty)
-            XCTAssertEqual(report.totalTokens, 0)
-            XCTAssertEqual(report.sessions, 0)
-            XCTAssertEqual(report.value, 0)
-            XCTAssertEqual(report.weeks.reduce(0) { $0 + $1.tokens }, 0)
-            XCTAssertEqual(report.days.reduce(0) { $0 + $1.tokens }, 0)
-            XCTAssertNil(report.evidenceFrom)
+            let facts = await limits(reader)
+            XCTAssertTrue(facts.windows.isEmpty, "\(facts.windows.map(\.peak))")
+            XCTAssertNil(facts.closed)
+            XCTAssertTrue(facts.changes.isEmpty)
+            XCTAssertFalse(facts.unread.isEmpty, "unknown, never none")
+            let work = await work(reader)
+            XCTAssertNil(work.work, "\(String(describing: work.work?.topProjects.map(\.name)))")
+            XCTAssertTrue(work.isUnread)
+            XCTAssertNil(work.recordsFrom)
         }
     }
 
@@ -323,27 +338,26 @@ final class HistoryReportReaderAccountTests: XCTestCase {
             try await write(store, nil, used: 10, day: 0)
             try await write(store, .unidentified, used: 50, day: 1)
 
-            let report = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(report.quotaWindows.map(\.highWaterPct), [50])
-            XCTAssertFalse(report.accountIdentified)
+            let peaks = await fiveHourPeaks(reader)
+            XCTAssertEqual(peaks, [50])
+            let owner = try await store.historyOwner(tool: tool)
+            XCTAssertFalse(owner.accountIdentified)
 
             // The first named account after it adopts the old rows; the unidentified ones stay apart.
             try await write(store, personal, used: 30, day: 2)
-            let named = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(named.quotaWindows.map(\.highWaterPct), [10, 30])
+            let namedPeaks = await fiveHourPeaks(reader)
+            XCTAssertEqual(namedPeaks, [10, 30])
         }
     }
 
     /// The hour of the first verified poll holds two hourly summaries, the old one and the
-    /// account's. Neither may silently replace the other. Here the window that blocked ended
-    /// inside the hour: the old row saw it at 100 % with its reset, the account's newer row
-    /// already sees the next window. The block keeps the old row's reset; the newer row alone
-    /// would claim the block lasted until the next window's reset.
+    /// account's. Neither may silently replace the other: the read keeps both rows, and the fold
+    /// into one row per hour (the work-per-1% series reads it) adds their counts and keeps the
+    /// highest reading and the newer last values.
     func testBoundaryHourWithTwoRollupsKeepsBoth() async throws {
         for tool in Tool.allCases {
             self.tool = tool
             let store = try SQLiteStore(path: dbPath + ".\(tool.rawValue)")
-            let reader = try await reader(store)
             let hour = Int(base.timeIntervalSince1970) / 3_600 * 3_600
             let blockingReset = hour + 1_800
             let nextReset = blockingReset + 18_000
@@ -362,15 +376,10 @@ final class HistoryReportReaderAccountTests: XCTestCase {
                 }
             }
             let owner = SQLiteStore.HistoryOwner(live: personal, includesRowsWithNoAccount: true)
-            let hit = SQLiteStore.LimitHit(
-                firedAt: Date(timeIntervalSince1970: TimeInterval(hour + 500)),
-                windowStart: Date(timeIntervalSince1970: TimeInterval(blockingReset - 18_000)))
-            let blocks = await reader.limitBlocks(tool: tool, hits: [hit], owner: owner)
-            XCTAssertEqual(blocks.count, 1)
-            XCTAssertEqual(blocks.first?.resetAt,
-                           Date(timeIntervalSince1970: TimeInterval(blockingReset)),
-                           "the old row's reset is the block's, not the next window's")
-            XCTAssertEqual(blocks.first?.windowSeconds, 18_000)
+            let resets = rowsResets(try await store.historyRollups(
+                tool: tool, since: base.addingTimeInterval(-3_600),
+                until: base.addingTimeInterval(3_600), history: owner))
+            XCTAssertEqual(resets, [blockingReset, nextReset], "the old row's reset is not lost")
 
             let rows = try await store.historyRollups(
                 tool: tool, since: base.addingTimeInterval(-3_600),
@@ -383,6 +392,10 @@ final class HistoryReportReaderAccountTests: XCTestCase {
             XCTAssertEqual(folded.first?.primaryUsedPctLast, 20)
             XCTAssertEqual(folded.first?.primaryResetsAtLast, nextReset)
         }
+    }
+
+    private func rowsResets(_ rows: [HistoryRollup]) -> [Int] {
+        rows.compactMap(\.primaryResetsAtLast).sorted()
     }
 
     // MARK: Local activity per account
@@ -405,22 +418,28 @@ final class HistoryReportReaderAccountTests: XCTestCase {
         try await store.writeSetting(key: SQLiteStore.sessionOwnerPassKey(tool: tool), value: "1")
     }
 
-    private func localTotals(_ report: HistoryReport.ToolReport) -> [String: AnyHashable] {
-        [
-            "tokens": report.totalTokens,
-            "sessions": report.sessions,
-            "value": report.value,
-            "projects": report.projects.map { $0.name ?? "-" },
-            "top": report.topSessions.map(\.sessionId),
-            "weeks": report.weeks.reduce(0) { $0 + $1.tokens },
-            "days": report.days.reduce(0) { $0 + $1.tokens },
-            "daySessions": report.days.reduce(0) { $0 + $1.sessions },
+    /// The page's work figures of the tool under test: what any period, project, day or value
+    /// line of the Work table is made of.
+    private func localTotals(_ facts: HistoryWorkFacts) -> [String: AnyHashable] {
+        let work = facts.work
+        return [
+            "tokens": work?.tokens ?? 0,
+            "sessions": work?.sessions ?? 0,
+            "value": work?.value ?? 0,
+            "projects": work?.topProjects.map { $0.name ?? "-" } ?? [],
+            "days": work?.days.reduce(0) { $0 + $1.tokens } ?? 0,
+            "activeDays": work?.days.count ?? 0,
         ]
     }
 
+    private func tokens(_ facts: HistoryWorkFacts) -> Int { facts.work?.tokens ?? 0 }
+    private func projects(_ facts: HistoryWorkFacts) -> Set<String?> {
+        Set(facts.work?.topProjects.map(\.name) ?? [])
+    }
+
     /// A session tagged with Business adds nothing to Personal's History, while Personal is
-    /// live: tokens, sessions, projects, the top sessions, the weeks, the days and the value are
-    /// the same as if Business had never worked on this Mac. A session with no tag counts under
+    /// live: tokens, sessions, projects, the days and the value are the same as if Business had
+    /// never worked on this Mac. A session with no tag counts under
     /// Personal, the first identified account, and never under Business.
     func testOtherAccountsSessionAddsNothingToTokensProjectsOrValue() async throws {
         for tool in Tool.allCases {
@@ -431,25 +450,24 @@ final class HistoryReportReaderAccountTests: XCTestCase {
             try await write(store, personal, used: 30, day: 1)
             try await session(store, "rollout-p", personal, project: "/work/p", tokens: 1_000, day: 2)
             try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 4)
-            let alone = try toolReport(await reader.report(now: now))
+            let alone = await work(reader)
 
             try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
-            let beside = try toolReport(await reader.report(now: now))
+            let beside = await work(reader)
             XCTAssertEqual(localTotals(beside), localTotals(alone))
-            XCTAssertEqual(beside.totalTokens, 8_000)
-            XCTAssertEqual(Set(beside.projects.map(\.name)), ["/work/p", "/work/u"])
-            XCTAssertEqual(beside.evidenceFrom, base.addingTimeInterval(2 * 86_400 + 600))
+            XCTAssertEqual(tokens(beside), 8_000)
+            XCTAssertEqual(projects(beside), ["/work/p", "/work/u"])
 
             // Business live: its own session only, none with no tag.
             try await write(store, business, used: 40, day: 5)
-            let underBusiness = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(underBusiness.totalTokens, 50_000)
-            XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
+            let underBusiness = await work(reader)
+            XCTAssertEqual(tokens(underBusiness), 50_000)
+            XCTAssertEqual(projects(underBusiness), ["/work/b"])
         }
     }
 
     /// The first identified account reads every session with no tag beside its own, whatever
-    /// its date: tokens, sessions, projects, the top sessions, the weeks, the days and the value.
+    /// its date: tokens, sessions, projects, the days and the value.
     /// Business reads its own only, and Personal the same again after A → B → A. Here the first
     /// account also adopted old quota rows, the shape of a real update: one row is both.
     func testFirstAccountReadsItsOwnAndUnownedSessions() async throws {
@@ -470,26 +488,22 @@ final class HistoryReportReaderAccountTests: XCTestCase {
             try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
             try await session(store, "rollout-u", nil, project: "/work/u2", tokens: 7_000, day: 4)
 
-            let underPersonal = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(underPersonal.totalTokens, 13_000)
-            XCTAssertEqual(underPersonal.sessions, 3)
-            XCTAssertEqual(Set(underPersonal.projects.map(\.name)), ["/work/p", "/work/u", "/work/u2"])
-            XCTAssertEqual(Set(underPersonal.topSessions.map(\.sessionId)),
-                           ["rollout-p", "rollout-u", "rollout-u-old"])
-            XCTAssertEqual(underPersonal.weeks.reduce(0) { $0 + $1.tokens }, 13_000)
-            XCTAssertEqual(underPersonal.days.reduce(0) { $0 + $1.tokens }, 13_000)
+            let underPersonal = await work(reader)
+            XCTAssertEqual(tokens(underPersonal), 13_000)
+            XCTAssertEqual(underPersonal.work?.sessions, 3)
+            XCTAssertEqual(projects(underPersonal), ["/work/p", "/work/u", "/work/u2"])
+            XCTAssertEqual(underPersonal.work?.days.reduce(0) { $0 + $1.tokens }, 13_000)
             // 13,000 input tokens at the synthetic $2.00 per million.
-            XCTAssertEqual(underPersonal.value, 0.026, accuracy: 1e-9)
-            XCTAssertEqual(underPersonal.evidenceFrom, base.addingTimeInterval(600))
+            XCTAssertEqual(underPersonal.work?.value ?? 0, 0.026, accuracy: 1e-9)
 
             try await write(store, business, used: 40, day: 5)
-            let underBusiness = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(underBusiness.totalTokens, 50_000)
-            XCTAssertEqual(underBusiness.sessions, 1)
-            XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
+            let underBusiness = await work(reader)
+            XCTAssertEqual(tokens(underBusiness), 50_000)
+            XCTAssertEqual(underBusiness.work?.sessions, 1)
+            XCTAssertEqual(projects(underBusiness), ["/work/b"])
 
             try await write(store, personal, used: 35, day: 6)
-            let again = try toolReport(await reader.report(now: now))
+            let again = await work(reader)
             XCTAssertEqual(localTotals(again), localTotals(underPersonal))
         }
     }
@@ -513,20 +527,20 @@ final class HistoryReportReaderAccountTests: XCTestCase {
             XCTAssertFalse(owner.includesRowsWithNoAccount, "the quota side is unchanged")
             XCTAssertTrue(owner.liveIsFirstAccount)
 
-            let underPersonal = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(underPersonal.totalTokens, 6_000)
-            XCTAssertEqual(underPersonal.sessions, 2)
-            XCTAssertEqual(Set(underPersonal.topSessions.map(\.sessionId)),
-                           ["rollout-p", "rollout-u-old"])
-            XCTAssertEqual(underPersonal.quotaWindows.map(\.highWaterPct), [30])
+            let underPersonal = await work(reader)
+            XCTAssertEqual(tokens(underPersonal), 6_000)
+            XCTAssertEqual(underPersonal.work?.sessions, 2)
+            XCTAssertEqual(projects(underPersonal), ["/work/p", "/work/u"])
+            let peaks = await fiveHourPeaks(reader)
+            XCTAssertEqual(peaks, [30])
 
             try await write(store, business, used: 40, day: 5)
-            let underBusiness = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(underBusiness.totalTokens, 50_000)
-            XCTAssertEqual(underBusiness.topSessions.map(\.sessionId), ["rollout-b"])
+            let underBusiness = await work(reader)
+            XCTAssertEqual(tokens(underBusiness), 50_000)
+            XCTAssertEqual(projects(underBusiness), ["/work/b"])
 
             try await write(store, personal, used: 35, day: 6)
-            let again = try toolReport(await reader.report(now: now))
+            let again = await work(reader)
             XCTAssertEqual(localTotals(again), localTotals(underPersonal))
         }
     }
@@ -548,14 +562,14 @@ final class HistoryReportReaderAccountTests: XCTestCase {
             var owner = try await store.historyOwner(tool: tool)
             XCTAssertFalse(owner.sessionOwnersAssigned, "\(tool)")
             XCTAssertEqual(owner.localOwner, .only(personal))
-            let before = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(before.totalTokens, 1_000)
+            let before = tokens(await work(reader))
+            XCTAssertEqual(before, 1_000)
 
             try await ownerPassDone(store)
             owner = try await store.historyOwner(tool: tool)
             XCTAssertEqual(owner.localOwner, .withUnowned(personal))
-            let after = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(after.totalTokens, 8_000)
+            let after = tokens(await work(reader))
+            XCTAssertEqual(after, 8_000)
         }
         XCTAssertEqual(SQLiteStore.sessionOwnerPassKey(tool: .codex),
                        "jsonl_account_tag_done_codex_v2")
@@ -574,13 +588,13 @@ final class HistoryReportReaderAccountTests: XCTestCase {
             try await session(store, "rollout-b", business, project: "/work/b", tokens: 50_000, day: 3)
             try await session(store, "rollout-u", nil, project: "/work/u", tokens: 7_000, day: 4)
 
-            let unproven = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(unproven.totalTokens, 58_000)
+            let unproven = tokens(await work(reader))
+            XCTAssertEqual(unproven, 58_000)
 
             try await write(store, .unidentified, used: 50, day: 5)
-            let unidentified = try toolReport(await reader.report(now: now))
-            XCTAssertEqual(unidentified.totalTokens, 58_000)
-            XCTAssertEqual(unidentified.sessions, 3)
+            let unidentified = await work(reader)
+            XCTAssertEqual(tokens(unidentified), 58_000)
+            XCTAssertEqual(unidentified.work?.sessions, 3)
 
             for first in [false, true] {
                 for assigned in [false, true] {

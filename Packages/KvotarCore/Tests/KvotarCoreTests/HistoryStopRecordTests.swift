@@ -3,8 +3,9 @@ import GRDB
 @testable import KvotarCore
 
 /// History reading the stop record (docs/spec/stops-and-plan-check.md, "What changes in History").
-/// Synthetic readings go through the real poll writer, then the real History reader: the stops are
-/// `StopReader`'s, and History only cuts them to the period, a day or a week.
+/// Synthetic readings go through the real poll writer, then the store's stop-record read and the
+/// cut the History page and the plan check share (`HistoryReportReader.recordedBlocks`): the stops
+/// are `StopReader`'s, and History only cuts them to the period or a week.
 final class HistoryStopRecordTests: XCTestCase {
 
     /// Sunday 2027-01-17 00:00 UTC.
@@ -50,10 +51,31 @@ final class HistoryStopRecordTests: XCTestCase {
         return HistoryReportReader(store: store, valueEngine: engine)
     }
 
-    private func report(_ tool: Tool, now: Date) async throws -> HistoryReport.ToolReport {
-        let reader = try makeReader()
-        let report = await reader.report(now: now, calendar: utc)
-        return try XCTUnwrap(report.tools.first { $0.tool == tool })
+    /// One tool's recorded stops over the 30 days to `now`, read for the account History shows.
+    private struct Stops {
+        let limitBlocks: [HistoryReport.LimitBlock]
+        let firstRunAt: Date?
+        let watchingSince: Date?
+        var limitHitCount: Int { limitBlocks.filter(\.isCounted).count }
+        var lastLimitHitAt: Date? { limitBlocks.filter(\.isCounted).map(\.lastAt).max() }
+    }
+
+    private func report(_ tool: Tool, now: Date) async throws -> Stops {
+        let start = now.addingTimeInterval(-TimeInterval(HistoryReport.periodDays) * 86_400)
+        let owner = try await store.historyOwner(tool: tool)
+        let runs = try await store.stopRecordRuns(tool: tool, since: start, history: owner)
+        let blocks = runs.flatMap { HistoryReportReader.recordedBlocks(runs: $0, from: start, until: now) }
+            .sorted { $0.firedAt < $1.firedAt }
+        return Stops(limitBlocks: blocks,
+                     firstRunAt: try await store.firstRunAt(tool: tool, history: owner),
+                     watchingSince: try await store.watchingSince(tool: tool, history: owner))
+    }
+
+    /// The History page's limit facts of `tool` over the 30 days to `now`.
+    private func limitFacts(_ tool: Tool, now: Date) async throws -> HistoryLimitFacts {
+        try await makeReader().limitFacts(
+            tool: tool, from: now.addingTimeInterval(-TimeInterval(HistoryReport.periodDays) * 86_400),
+            until: now, calendar: utc)
     }
 
     // MARK: Readings
@@ -118,7 +140,7 @@ final class HistoryStopRecordTests: XCTestCase {
     // MARK: Days and periods
 
     /// One stop, two closings: Sunday 20 minutes, Monday 40 minutes. One block; each closing
-    /// marks its own day, and each recap week gets its own length.
+    /// marks its own day, and each week gets its own length.
     func testOneStopClosingOnSundayAndMondayIsOneBlockOnTwoDays() async throws {
         let sundayClosing = monday.addingTimeInterval(-30 * minute)
         try await sundayAndMonday(endsAt: monday.addingTimeInterval(100 * minute))
@@ -126,7 +148,6 @@ final class HistoryStopRecordTests: XCTestCase {
 
         XCTAssertEqual(claude.limitBlocks.count, 1)
         let block = try XCTUnwrap(claude.limitBlocks.first)
-        XCTAssertTrue(block.isRecorded)
         XCTAssertEqual(block.closings.map(\.startAt),
                        [sundayClosing, monday.addingTimeInterval(60 * minute)])
         XCTAssertEqual(block.firedAt, sundayClosing, "the row stands at its first closing")
@@ -138,10 +159,8 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(block.closings.map(\.alreadyUnderWay), [false, false])
         XCTAssertEqual(claude.limitHitCount, 1, "one stop counts once")
         XCTAssertEqual(claude.lastLimitHitAt, monday.addingTimeInterval(60 * minute))
-        XCTAssertEqual(claude.days.filter(\.hitLimit).map(\.start),
-                       [sunday, monday])
 
-        // The recap weeks, Monday to Sunday: each slices the closings first, then counts.
+        // Weeks, Monday to Sunday: each slices the closings first, then counts.
         let lastWeek = try XCTUnwrap(block.sliced(from: monday.addingTimeInterval(-7 * 86_400),
                                                   until: monday))
         XCTAssertEqual(lastWeek.closedSeconds, 1_200)
@@ -205,7 +224,6 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(block.closings.count, 2, "the closing before the period is not in it")
         XCTAssertEqual(block.closedSeconds, 50 * 60)
         XCTAssertEqual(claude.limitHitCount, 1)
-        XCTAssertEqual(claude.days.filter(\.hitLimit).count, 2)
     }
 
     /// A clock correction at the period's left edge: in id order, clear 20 minutes before the
@@ -229,7 +247,6 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(claude.limitBlocks.map(\.firedAt), [edge.addingTimeInterval(5 * minute)])
         XCTAssertEqual(claude.limitHitCount, 1)
         // The strip's first day begins at the period's start.
-        XCTAssertEqual(claude.days.filter(\.hitLimit).map(\.start), [edge])
     }
 
     // MARK: The first poll is a block
@@ -257,7 +274,6 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(block.closings.first?.length, .stillClosed)
         XCTAssertEqual(block.windowSeconds, 18_000)
         XCTAssertEqual(codex.limitHitCount, 1)
-        XCTAssertEqual(codex.days.filter(\.hitLimit).map(\.start), [utc.startOfDay(for: now)])
     }
 
     // MARK: A new installation
@@ -366,7 +382,6 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(block.windowSeconds, 18_000)
         XCTAssertEqual(claude.limitHitCount, 0)
         XCTAssertNil(claude.lastLimitHitAt)
-        XCTAssertTrue(claude.days.allSatisfy { !$0.hitLimit })
     }
 
     /// Ruling 29 d: work went on with credits only where credit spending rose while it held.
@@ -417,12 +432,13 @@ final class HistoryStopRecordTests: XCTestCase {
 
     // MARK: Old rows
 
-    /// Only rows with no mark show: one an older build wrote 8 minutes after a clear run does,
-    /// one a build with runs wrote never does.
+    /// A block is read from the stop record only: an `over_quota` notification row with no
+    /// `beside_runs` mark, as a build from before the record wrote it, is no block, before or
+    /// after retention rolls the early polls up (docs/spec/history.md, "What went away").
     ///
     /// Retention runs on the wall clock, so the dates are relative to it, and the early polls are
     /// old enough and superseded, so it really rolls them up.
-    func testOnlyUnmarkedNotificationRowsShow() async throws {
+    func testANotificationRowIsNoBlock() async throws {
         let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         let clearAt = now.addingTimeInterval(-3 * 3_600)
         let reading = claudeReading(weekly: 30, weeklyReset: now.addingTimeInterval(86_400))
@@ -439,20 +455,11 @@ final class HistoryStopRecordTests: XCTestCase {
                     """, arguments: [older, older - 60, key])
             }
         }
-        // A banner from a build with runs, here at launch from a stored reading: marked.
-        try await store.writeNotificationEvent(
-            tool: .claude, eventType: .overQuota, firedAt: older + 3_600,
-            windowStart: older + 3_000, copyVariant: nil, account: claudeKey)
-
-        let hits = try await store.limitHits(tool: .claude, since: now.addingTimeInterval(-86_400),
-                                             until: now)
-        XCTAssertEqual(hits.map { Int($0.firedAt.timeIntervalSince1970) }, [older])
         let claude = try await report(.claude, now: now)
-        XCTAssertEqual(claude.limitBlocks.count, 1)
-        XCTAssertEqual(claude.limitBlocks.first?.isRecorded, false)
-        XCTAssertEqual(claude.limitHitCount, 1)
+        XCTAssertTrue(claude.limitBlocks.isEmpty)
+        let stops = try await limitFacts(.claude, now: now).closed?.stops
+        XCTAssertEqual(stops, 0)
 
-        // The same rows after retention (the old row may now recover its reset from the summaries).
         try await store.runRetentionCleanup()
         let rolled = try await store.withPool { pool in
             try pool.read { db in
@@ -460,10 +467,10 @@ final class HistoryStopRecordTests: XCTestCase {
             }
         }
         XCTAssertEqual(rolled, 2, "the cleanup rolled the two early polls up")
-        let again = try await report(.claude, now: now)
-        XCTAssertEqual(again.limitBlocks.map(\.firedAt), claude.limitBlocks.map(\.firedAt))
-        XCTAssertEqual(again.limitBlocks.map(\.isRecorded), [false])
-        XCTAssertEqual(again.limitHitCount, 1)
+        let noBlockAfter = try await report(.claude, now: now).limitBlocks.isEmpty
+        XCTAssertTrue(noBlockAfter)
+        let stopsAfter = try await limitFacts(.claude, now: now).closed?.stops
+        XCTAssertEqual(stopsAfter, 0)
     }
 
     // MARK: Whose stops
@@ -488,8 +495,8 @@ final class HistoryStopRecordTests: XCTestCase {
 
     /// In each of two Claude weeks: 98 % three minutes before the reset with the five-hour window
     /// read, then 100 % a minute before it with no five-hour window, a poll that leaves no
-    /// `quota_series` row. History's weekly fold and the plan check read one store and both see
-    /// the 100 %.
+    /// `quota_series` row. The History page's weekly fold and the plan check read one store and
+    /// both see the 100 %.
     func testHistoryWeeklyReadsTheSamplesWithoutAFiveHourRow() async throws {
         let first = monday
         let resets = [first, first.addingTimeInterval(7 * 86_400)]
@@ -512,11 +519,12 @@ final class HistoryStopRecordTests: XCTestCase {
         let now = resets[1].addingTimeInterval(86_400)
 
         let history = try await report(.claude, now: now)
+        let weeks = try await limitFacts(.claude, now: now).windows.filter { $0.limit == .accountWeekly }
         for reset in resets {
-            let week = try XCTUnwrap(history.weeklyLimits.first { $0.outcome.resetsAt == reset },
-                                     "\(history.weeklyLimits.map(\.outcome.resetsAt))")
-            XCTAssertEqual(week.outcome.highWaterPct, 100)
-            XCTAssertEqual(week.outcome.hitLimitAt, reset.addingTimeInterval(-minute))
+            let week = try XCTUnwrap(weeks.first { $0.scheduledEnd == reset },
+                                     "\(weeks.map(\.scheduledEnd))")
+            XCTAssertEqual(week.peak, 100)
+            XCTAssertEqual(week.firstHitAt, reset.addingTimeInterval(-minute))
         }
         XCTAssertEqual(history.limitBlocks.count, 2)
 
@@ -527,57 +535,9 @@ final class HistoryStopRecordTests: XCTestCase {
         XCTAssertEqual(weekly.runOuts.count, 2)
     }
 
-    /// The weekly samples are read through `weekly_series`' primary key, with no sort, for one
-    /// account and for an adopter whose filter adds the rows naming none (never a sample's).
-    func testWeeklySamplesUseThePrimaryKey() async throws {
-        let filters = [
-            SQLiteStore.HistoryOwner(live: claudeKey, includesRowsWithNoAccount: false).filter,
-            SQLiteStore.HistoryOwner(live: claudeKey, includesRowsWithNoAccount: true).filter,
-        ]
-        for filter in filters {
-            let (sql, arguments) = try XCTUnwrap(SQLiteStore.weeklySamplesQuery(
-                tool: .claude, since: Date(timeIntervalSince1970: 0),
-                until: Date(timeIntervalSince1970: 3_600), filter: filter))
-            let values = arguments.map { $0?.databaseValue ?? .null }
-            let plan = try await store.withPool { pool in
-                try pool.read { db in
-                    try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + sql, arguments: StatementArguments(values))
-                        .map { $0["detail"] as String? ?? "" }.joined(separator: " | ")
-                }
-            }
-            XCTAssertTrue(plan.contains("PRIMARY KEY (tool=? AND account_key=? AND polled_at>? AND polled_at<?)"),
-                          "\(filter.keys ?? []): \(plan)")
-            XCTAssertFalse(plan.contains("TEMP B-TREE"), "\(filter.keys ?? []): \(plan)")
-        }
-        XCTAssertNil(SQLiteStore.weeklySamplesQuery(tool: .claude, since: Date(), until: Date(),
-                                                    filter: .exact(.some(nil))),
-                     "rows naming no account hold no sample")
-    }
-
-    /// A second both tables hold, for two accounts History reads together: the `quota_series`
-    /// row is the one read, once.
-    func testASecondInBothTablesIsReadOnce() async throws {
-        let reset = monday.addingTimeInterval(3 * 86_400)
-        let at = monday
-        let noAccount = QuotaSnapshot(
-            tool: .claude, primaryUsedPct: 40, primaryResetsAt: reset.addingTimeInterval(-86_400),
-            primaryWindowSeconds: 18_000, secondaryUsedPct: 40, secondaryResetsAt: reset,
-            secondaryWindowSeconds: nil, rateLimitReached: false, accountKey: nil)
-        try await store.writePoll(snapshot: noAccount, now: at)
-        try await store.writePoll(snapshot: claudeReading(weekly: 60, weeklyReset: reset), now: at)
-        let owner = SQLiteStore.HistoryOwner(live: claudeKey, includesRowsWithNoAccount: true)
-        let points = try await store.quotaSeriesSecondaryRange(
-            tool: .claude, since: at.addingTimeInterval(-60), until: at.addingTimeInterval(60), history: owner)
-        XCTAssertEqual(points.map(\.usedPct), [40])
-        let own = try await store.quotaSeriesSecondaryRange(
-            tool: .claude, since: at.addingTimeInterval(-60), until: at.addingTimeInterval(60),
-            history: .init(live: claudeKey, includesRowsWithNoAccount: false))
-        XCTAssertEqual(own.map(\.usedPct), [60], "the live account's own sample, where only its rows are read")
-    }
-
     /// A poll 30 seconds after the weekly reset still carries the old reset at 100 %, as a poll
-    /// at the boundary can. History's weekly window keeps its 98 %, with no hit; the closing it
-    /// made stays a block, and names no limit.
+    /// at the boundary can. The History page's weekly window keeps its 98 %, with no hit; the
+    /// closing it made stays a block, and names no limit.
     func testAReadingPastItsOwnResetIsNoHitAndNamesNoLimit() async throws {
         let reset = monday
         try await poll(claudeReading(weekly: 50, weeklyReset: reset, credits: .off),
@@ -591,9 +551,10 @@ final class HistoryStopRecordTests: XCTestCase {
                        from: reset.addingTimeInterval(10 * minute))
         let history = try await report(.claude, now: reset.addingTimeInterval(86_400))
 
-        let week = try XCTUnwrap(history.weeklyLimits.first { $0.outcome.resetsAt == reset })
-        XCTAssertEqual(week.outcome.highWaterPct, 98)
-        XCTAssertNil(week.outcome.hitLimitAt)
+        let facts = try await limitFacts(.claude, now: reset.addingTimeInterval(86_400))
+        let week = try XCTUnwrap(facts.windows.first { $0.limit == .accountWeekly && $0.scheduledEnd == reset })
+        XCTAssertEqual(week.peak, 98)
+        XCTAssertNil(week.firstHitAt)
         XCTAssertEqual(history.limitBlocks.count, 1, "access was closed: still a block")
         let block = try XCTUnwrap(history.limitBlocks.first)
         XCTAssertEqual(block.firedAt, reset.addingTimeInterval(30))

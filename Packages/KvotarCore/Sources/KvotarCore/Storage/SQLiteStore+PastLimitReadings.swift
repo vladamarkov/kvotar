@@ -239,27 +239,6 @@ extension SQLiteStore {
         }
     }
 
-    /// One account's past readings and whether the source's import is done, read in one
-    /// transaction, so an import committing its rows and its done mark together is seen whole or
-    /// not at all.
-    public func readPastLimitState(tool: Tool, account: AccountKey?,
-                                   source: PastLimitReading.Source) throws
-        -> (readings: [PastLimitReading], importDone: Bool) {
-        try withPool { pool in
-            try pool.read { db in
-                let readings = try Row.fetchAll(db, sql: """
-                    SELECT * FROM past_limit_readings
-                    WHERE tool = ? AND account_key IS ?
-                    """, arguments: [tool.rawValue, account?.rawValue])
-                    .compactMap(Self.pastLimitReading(row:)).sorted()
-                let done = try String.fetchOne(
-                    db, sql: "SELECT value FROM settings WHERE key = ?",
-                    arguments: [Self.pastLimitsDoneKey(source)])
-                return (readings, done != nil)
-            }
-        }
-    }
-
     /// The tool's past readings of one account (nil: those with no account), in the order they
     /// were written: `read_at`, `resets_at`, `used_pct`, then the rest.
     public func readPastLimitReadings(tool: Tool, account: AccountKey?) throws
@@ -346,6 +325,9 @@ extension SQLiteStore {
         return owners
     }
 
+    /// Tests only: called each time the cutoffs are worked out.
+    nonisolated(unsafe) static var pastLimitCutoffsHookForTesting: ((Tool) -> Void)?
+
     /// Exact records: the account's first sighting, its first polled reading, weekly reading and
     /// run. The earliest wins. An account's hourly summary counts, by its hour's start, only when
     /// its hour is earlier than the hour of every exact record of that account: a summary of the
@@ -358,6 +340,7 @@ extension SQLiteStore {
     /// poll, else from its start. That legacy cutoff is the adopter's as well as its own, and the
     /// tool's cutoff is the earliest of every account's and the legacy one.
     static func pastLimitCutoffs(_ db: Database, tool: Tool) throws -> PastLimitCutoffs {
+        pastLimitCutoffsHookForTesting?(tool)
         let name = tool.rawValue
         var exact: [String: Int] = [:]
         var hourly: [String: Int] = [:]

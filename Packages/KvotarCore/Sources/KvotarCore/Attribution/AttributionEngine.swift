@@ -126,6 +126,9 @@ public actor AttributionEngine {
     /// carries meaningful deltas, and its "seen buckets" sets are cumulative). `tokenEvents` has a
     /// single consumer by construction, so the notice is a hook rather than a second stream.
     private var onActivity: (@Sendable (Tool, Date) -> Void)?
+    /// Push notice that a flush was committed to the store, whoever it belongs to and whatever it
+    /// changed in memory: readers of the stored rows (the History window) hold pages it makes old.
+    private var onStored: (@Sendable (Tool) -> Void)?
     /// The account each tool is on (decision record 0006); absent before the tool's account is proven.
     private var liveAccounts: [Tool: AccountKey] = [:]
     /// Whether the live account is the tool's first identified account.
@@ -153,6 +156,12 @@ public actor AttributionEngine {
     /// and the newest event timestamp in each flush; nothing in Core reads it.
     public func setActivityObserver(_ observer: @escaping @Sendable (Tool, Date) -> Void) {
         onActivity = observer
+    }
+
+    /// Registers the notice that a flush's rows were committed. Called once by the composition
+    /// root; nothing in Core reads it.
+    public func setStoredObserver(_ observer: @escaping @Sendable (Tool) -> Void) {
+        onStored = observer
     }
 
     /// Loads pricing, starts both watchers, and begins draining their event streams. Idempotent.
@@ -260,6 +269,7 @@ public actor AttributionEngine {
         guard !events.isEmpty else { return }
         do {
             try await store.writeTokenEvents(events)
+            onStored?(tool)
         } catch {
             Logger.error("Attribution persist failed", component: .attributionEngine,
                          metadata: ["tool": tool.rawValue, "error": "\(error)",
@@ -417,23 +427,26 @@ public actor AttributionEngine {
         return value / minutes
     }
 
+    /// The History page's facts for `[start, end)`, one account per tool, priced by this engine's
+    /// own table (`HistoryReportReader.pageFacts`) so there is exactly one pricing path — a second
+    /// `EstimatedValueEngine` could load a different table and let the window and the popover
+    /// disagree about a dollar. Nil when no attempt could prove one account.
+    public func historyPageFacts(from start: Date, until end: Date,
+                                 calendar: Calendar = .current) async -> HistoryPageFacts? {
+        await HistoryReportReader(store: store, valueEngine: valueEngine)
+            .pageFacts(from: start, until: end, calendar: calendar)
+    }
+
     /// The loaded pricing table's `version` / `updated`, for the diagnostics bundle (STEP_91).
     /// Pass-through to the owned `EstimatedValueEngine` so callers keep a single attribution
     /// dependency, exactly as `localValuePerMin` does.
-    /// The History window's payload (STEP_109), computed over this engine's own pricing engine so
-    /// there is exactly one pricing path — a second `EstimatedValueEngine` could load a different
-    /// table and let the window and the popover disagree about a dollar.
-    public func historyReport(now: Date = Date()) async -> HistoryReport {
-        await HistoryReportReader(store: store, valueEngine: valueEngine).report(now: now)
-    }
-
     public func pricingTableStamp() async -> (version: String, updated: String)? {
         await valueEngine.tableStamp()
     }
 
     /// Today's local report for `tool` (STEP_177 — REV-92 / Baseline §15.2): the bounded
     /// `[startOfDay(now), now)` read, grouped project × per-event model, priced through this
-    /// engine's own pricing engine — the same one-pricing-path argument as `historyReport`.
+    /// engine's own pricing engine — the same one-pricing-path argument as `historyPageFacts`.
     /// **Throws** on a store failure so the caller can keep its last good report and say so,
     /// rather than rendering a failed read as "no local activity observed today".
     public func dailyReport(for tool: Tool, now: Date = Date(),

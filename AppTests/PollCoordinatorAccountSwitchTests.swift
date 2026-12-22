@@ -771,6 +771,22 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
                                                     startedUnder: coordinator.activation[.codex]))
     }
 
+    /// A load cancelled while it ran across a switch (the History window closed) is not run
+    /// again, and returns nothing.
+    func testACancelledLoadAcrossASwitchIsNotRepeated() async throws {
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        var loads = 0
+        let loaded: Int? = await coordinator.loadUnderOneAccount {
+            loads += 1
+            await self.poll(self.reading(loads % 2 == 1 ? self.business : self.personal, used: 40,
+                                         plan: "team", email: "work@example.com"))
+            withUnsafeCurrentTask { $0?.cancel() }
+            return loads
+        }
+        XCTAssertNil(loaded)
+        XCTAssertEqual(loads, 1, "no second read after the cancel")
+    }
+
     /// A first proof and a switch ask an open History window to load again: the adopted rows
     /// appear without a refocus. An unchanged poll does not. Only the switch writes an event
     /// and a popover line.
@@ -1212,6 +1228,34 @@ final class PollCoordinatorAccountSwitchTests: XCTestCase {
         let bShown = await until { self.shownTokens == 0 }
         XCTAssertTrue(bShown)
         XCTAssertFalse(applied.contains(700), "a mid-publish read showed A's day: \(applied)")
+    }
+
+    /// The History window hears of a switch before the coordinator's first suspension: a page
+    /// it holds for the outgoing account is never checked against the activation again, so it
+    /// must leave before anything can show it. A page read while the switch is being published
+    /// waits for it and is the incoming account's.
+    func testHistoryDropsTheOutgoingAccountBeforeThePublishPause() async throws {
+        try await todaysSession("rollout-a", account: personal, tokens: 700)
+        await poll(reading(personal, used: 9, plan: "prolite", email: "name@example.com"))
+        let aPage = await coordinator.historyPage(period: .thirtyDays)
+        XCTAssertTrue(aPage?.allStrings.contains("700") == true, "A's work: \(aPage?.allStrings ?? [])")
+
+        var told = 0
+        coordinator.onAccountActivated = { told += 1 }
+        var toldAtPause: Int?
+        var readDuringPublish: Task<HistoryPage?, Never>?
+        coordinator.duringPublishForTesting = { [coordinator] in
+            toldAtPause = told
+            readDuringPublish = Task { await coordinator!.historyPage(pick: { .thirtyDays }) }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        await poll(reading(business, used: 40, plan: "team", email: "work@example.com"))
+        coordinator.duringPublishForTesting = nil
+        XCTAssertEqual(toldAtPause, 1, "History was told before the pause")
+        XCTAssertEqual(told, 1, "and once")
+        let bPage = await readDuringPublish?.value
+        XCTAssertNotNil(bPage)
+        XCTAssertFalse(bPage?.allStrings.contains("700") ?? true, "a mid-publish read showed A's work")
     }
 
     /// At launch a day report can be read before restore told the engine the live account, so

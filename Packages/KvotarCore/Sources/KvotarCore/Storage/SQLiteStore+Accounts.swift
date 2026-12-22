@@ -179,23 +179,24 @@ extension SQLiteStore {
 
     /// The remembered accounts of a tool, oldest first.
     public func knownAccounts(tool: Tool) throws -> [KnownAccount] {
-        try withPool { pool in
-            try pool.read { db in
-                try Row.fetchAll(db, sql: """
-                    SELECT account_key, email, plan_type, first_seen_at, last_seen_at,
-                           adopted_history_before
-                    FROM known_accounts WHERE tool = ?
-                    ORDER BY first_seen_at ASC, account_key ASC
-                    """, arguments: [tool.rawValue]).map { row in
-                    KnownAccount(
-                        key: AccountKey(rawValue: row["account_key"]),
-                        email: row["email"], planType: row["plan_type"],
-                        firstSeenAt: Date(timeIntervalSince1970: TimeInterval(row["first_seen_at"] as Int)),
-                        lastSeenAt: Date(timeIntervalSince1970: TimeInterval(row["last_seen_at"] as Int)),
-                        adoptedHistoryBefore: (row["adopted_history_before"] as Int?)
-                            .map { Date(timeIntervalSince1970: TimeInterval($0)) })
-                }
-            }
+        try withPool { pool in try pool.read { db in try Self.knownAccounts(db, tool: tool) } }
+    }
+
+    /// The same, inside a transaction the caller holds.
+    static func knownAccounts(_ db: Database, tool: Tool) throws -> [KnownAccount] {
+        try Row.fetchAll(db, sql: """
+            SELECT account_key, email, plan_type, first_seen_at, last_seen_at,
+                   adopted_history_before
+            FROM known_accounts WHERE tool = ?
+            ORDER BY first_seen_at ASC, account_key ASC
+            """, arguments: [tool.rawValue]).map { row in
+            KnownAccount(
+                key: AccountKey(rawValue: row["account_key"]),
+                email: row["email"], planType: row["plan_type"],
+                firstSeenAt: Date(timeIntervalSince1970: TimeInterval(row["first_seen_at"] as Int)),
+                lastSeenAt: Date(timeIntervalSince1970: TimeInterval(row["last_seen_at"] as Int)),
+                adoptedHistoryBefore: (row["adopted_history_before"] as Int?)
+                    .map { Date(timeIntervalSince1970: TimeInterval($0)) })
         }
     }
 

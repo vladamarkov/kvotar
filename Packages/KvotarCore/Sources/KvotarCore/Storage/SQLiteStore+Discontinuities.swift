@@ -92,33 +92,38 @@ extension SQLiteStore {
 
     private func discontinuityEvents(tool: Tool, since: Date, until: Date, types: [String],
                                      filter: OwnerFilter) throws -> [DiscontinuityRow] {
+        try withPool { pool in
+            try pool.read { db in
+                try Self.discontinuityEvents(db, tool: tool, start: Int(since.timeIntervalSince1970),
+                                             end: Int(until.timeIntervalSince1970), types: types,
+                                             filter: filter)
+            }
+        }
+    }
+
+    /// The same, inside a transaction the caller holds; unix seconds.
+    static func discontinuityEvents(_ db: Database, tool: Tool, start: Int, end: Int,
+                                    types: [String], filter: OwnerFilter) throws -> [DiscontinuityRow] {
         guard !types.isEmpty else { return [] }
-        let start = Int(since.timeIntervalSince1970)
-        let end = Int(until.timeIntervalSince1970)
         let placeholders = types.map { _ in "?" }.joined(separator: ", ")
         var arguments: [DatabaseValueConvertible?] = [tool.rawValue, start, end]
         arguments.append(contentsOf: types)
         arguments.append(contentsOf: filter.arguments)
-        let ownerClause = filter.sql
-        return try withPool { pool in
-            try pool.read { db in
-                try Row.fetchAll(db, sql: """
-                    SELECT observed_at, event_type, window_type, old_value, new_value,
-                           utilization_pct
-                    FROM discontinuity_events
-                    WHERE tool = ? AND observed_at >= ? AND observed_at < ?
-                      AND event_type IN (\(placeholders)) \(ownerClause)
-                    ORDER BY observed_at ASC, id ASC
-                    """, arguments: StatementArguments(arguments))
-                .map { row in
-                    let at: Int = row["observed_at"]
-                    return DiscontinuityRow(
-                        at: Date(timeIntervalSince1970: TimeInterval(at)),
-                        eventType: row["event_type"], windowType: row["window_type"],
-                        oldValue: row["old_value"], newValue: row["new_value"],
-                        utilizationPct: row["utilization_pct"])
-                }
-            }
+        return try Row.fetchAll(db, sql: """
+            SELECT observed_at, event_type, window_type, old_value, new_value,
+                   utilization_pct
+            FROM discontinuity_events
+            WHERE tool = ? AND observed_at >= ? AND observed_at < ?
+              AND event_type IN (\(placeholders)) \(filter.sql)
+            ORDER BY observed_at ASC, id ASC
+            """, arguments: StatementArguments(arguments))
+        .map { row in
+            let at: Int = row["observed_at"]
+            return DiscontinuityRow(
+                at: Date(timeIntervalSince1970: TimeInterval(at)),
+                eventType: row["event_type"], windowType: row["window_type"],
+                oldValue: row["old_value"], newValue: row["new_value"],
+                utilizationPct: row["utilization_pct"])
         }
     }
 

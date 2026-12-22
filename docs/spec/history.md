@@ -1,1169 +1,890 @@
 ---
-summary: The current rules for the History window — how it opens and lives, the typed arrivals from other surfaces, its four modes (Weekly recap, Explore quota, Explore usage, Hard blocks) with their copy and evidence rules, the 30-day report it reads and whose account it shows, and the quota-window outcome fold that History and the forecast's shadow tables share.
-read_when: Changing HistoryWindowController, HistoryViewModel, HistoryDestination, HistoryExperience, HistoryDisplay (any HistoryDisplay*.swift file), HistoryWeeks, the views under Views/History; HistoryReport, HistoryReportReader, QuotaWindowOutcomes, QuotaWindowOutcome, WeeklyLimitOutcome, or the History reads in SQLiteStore+History.swift (limitHits, watchingSince, the hourly reads); what a Hard blocks row is made of; the work-per-1% display gate (windowChangeSummary, qualifyingCycles); or any History copy.
+summary: The History window — one page with a period switch (7 days, 30 days, 12 months), a headline, a Limits table (one row per limit) and a Work table with day squares for Claude and Codex side by side, and a link to Plan Check. How it opens and lives, whose history it shows, the counting rules, the quota-window outcome fold it shares with the forecast's shadow tables, account changes, the look, and what went away with the four old modes.
+read_when: Changing HistoryWindowController, HistoryPageView, HistoryPageViewModel, HistoryPageTheme, HistoryPage or any HistoryDisplay*.swift file; HistoryLimitFacts, HistoryWorkFacts, HistoryLimitWindows, HistoryReportReader, HistoryReport, QuotaWindowOutcomes, or the History reads in SQLiteStore+HistoryEvidence.swift, +HistoryWork.swift and +History.swift; PollCoordinator.historyPage; the popover's `History ›` footer; deciding whether a fact belongs in History, the popover or Plan Check; or any History copy.
 ---
 
 # History window
 
+History is one page: the limits and the work of the last 7 days, 30 days or 12 months, for Claude
+and Codex side by side, with one link to Plan Check. Agreed 20 December 2026 and built on the
+`history-v2` branch in five steps (*How it was built*); it replaced a window of four modes (*What
+went away*).
+
+It sits on top of the plan check ([stops, past readings and the plan check](stops-and-plan-check.md))
+and its [next version](plan-check-v2.md): it reads their stop record and their window ends, and
+counts nothing a second way.
+
 ## Questions for owner
 
-1. **What should count as a recorded block?** Ruled on 2026-12-04; see *Decided*, item 2. The
-   item keeps its number because other pages point at it.
-2. **Whole dollars in the recap and in the work-per-1% row.** The recap rounds an Est. token
-   value of $10 or more to whole dollars (`$40`, `Together about $40`), and the allowance panel's
-   figure row reads `$<low> – $<high> of work per 1%` in whole dollars. Neither form is on
-   [display semantics](display-semantics.md#rounding-and-number-forms), which lists only
-   `$12.00`. Record both forms there, or change the code to `$12.00` everywhere? (One of the five
-   open term differences; not settled here.)
+None open.
 
 ## Decided
 
-The maintainer ruled on this on 2026-10-04; the code follows it since the History chart
-redesign (#25).
+The maintainer's rulings, 19 and 20 December 2026.
 
-1. **Rewrite the out-of-date weekly-exhaustion coverage copy.** The Hard blocks coverage note
-   said *Weekly-only exhaustion may not appear*. That was true when the state engine read only
-   the five-hour window; it now enters Over quota on a spent weekly too
-   ([state](state.md#the-states)), so a spent weekly reaches the same notification path. The
-   clause is gone and the `ToolReport.limitBlocks` doc no longer says such a block "cannot" be
-   recorded. (Whether a weekly block shows the right reset is a separate, unverified gap; see
-   *Known gaps*.)
+1. **One purpose per surface.** The popover answers "am I safe right now?". Plan Check answers "is
+   my plan right?" and gives advice. History answers "when did limits get in my way, and what
+   changed in my usage?". It is the record. It gives no advice and no forecast.
+2. **One page.** No tabs, no modes, no hover cards, no drill-down, no links between parts of the
+   page. The one picture is the day squares of 16 below.
+3. **One switch:** `7 days`, `30 days`, `12 months`. Rolling, not calendar weeks or months. It
+   opens on `30 days`.
+4. **Claude and Codex side by side,** one column each. Nothing is added up across the two tools.
+5. **A headline, then two tables:** Limits, then Work. The headline comes from limits when
+   something happened and from work when nothing did.
+6. **No weekly bars.** Plan Check draws the weeks. *Reversed in part on 22 December 2026* (16
+   below): the Work table now shows one square per day.
+7. **Limit evidence stays in Plan Check.** History states counts and dates. One link opens Plan
+   Check.
+8. **The dark look,** on every Mac, whatever the system appearance. No light version (see *The
+   look*).
+9. **Sharing is out.** Sending a report to a lead is a separate decision with its own rules.
+10. **The losses are accepted** (see *What went away*).
+11. **Tool names in the app's tool colours,** blue for Claude and teal for Codex, as the first-run
+    window draws them. Not the prototype's orange: amber means elevated across the app, and an
+    orange name beside the amber `Partial history` mark reads as a warning about one tool.
 
-The maintainer ruled on this on 2026-12-04. Hard blocks follows its first half (the record of
-stops, Part A of [stops, past readings and the plan check](stops-and-plan-check.md#how-it-lands));
-the Plan check window is built (step 3) and reached through a link in step 4.
+12. **Earlier readings count.** Limit readings a tool kept before Kvotar watched it are counted
+    as the plan check counts them. They can prove a high reading, never a stop; the coverage line
+    says where each kind of record starts.
+13. **A monthly limit has its row now** (21 December 2026), not in a later version.
+14. **The word is `weeks`.** Only in a period that holds a week that ended early does the row say
+    `weekly windows`, because such a period can hold more of them than calendar weeks
+    (21 December 2026).
+15. **A week that spans a plan change is counted apart,** under neither plan: `1 week spanned the
+    change` (21 December 2026).
 
-2. **Kvotar keeps its own record of stops, and a plan check is in scope.** A block is recorded
-   whenever a tool enters Over quota **or** Spend control, in a record no notification switch
-   touches; *Hard blocks* reads it ([Hard blocks read the stop record](#hard-blocks-read-the-stop-record)). A separate
-   *Plan check* window (not a mode of this one; ruled 2026-12-12) gives one conclusion per tool from
-   the developer's own record and suggests at most one next step; it reopens the plan-right-sizing entry
-   under *Rejected alternatives*. The
-   rules are on [stops, past readings and the plan check](stops-and-plan-check.md).
+The look round, 22 December 2026:
 
-## About this page
+16. **Day squares in `Active days`.** The page as built read as a wall of words, and the question
+    the Work table answers, "when did I work", is about days. A square per day answers it at a
+    glance, needs no hover to mean something (empty, or brighter for more), and stays a record: no
+    trend line, no forecast. It reverses the "no picture" part of 2 and 6. Weekly bars stay out:
+    Plan Check draws the weeks.
+17. **One row per limit.** Weekly, monthly, each model's weekly, 5-hour, then `Unavailable` and
+    `Changes`. `partly seen` leaves the page; one caution line says what readings cannot.
+18. **The words are `reached` and `unavailable`.** A meter at 100 % has `reached` its limit; not
+    being able to work is `unavailable`. `Access closed`, `stop`, `ran out` and `locked out` are not
+    on the page.
+19. **The estimated value has its own row,** second, in the large figure type, with `at API rates ·
+    not a bill` under it. No `≈`, no fallback note.
+20. **Three pages in memory.** The window holds `7 days`, `30 days` and `12 months` while it is
+    open, so a switch is instant once they are read.
+21. **The window opens at 860 × 640** once more, and the page is capped at 960 pt wide, centred.
+22. **No closing, no `Unavailable` row,** even where a stop record could not be read; the failure
+    is said under the tool's name instead.
 
-This page is the specification for the History window. It replaces the private UI Spec Part 3 §6
-(History window, §6.0 to §6.5) and the approved History contract summary at the top of that
-document; the private History decision records still in force (the weekly recap and Explore quota
-record, the recap-says-the-numbers record, the limit hits and account changes record with its open
-question and its parked period picker, the still-valid parts of the three-mode History experience
-record, and the honesty rules of the first History dashboard record); the display gate of the
-private quota-change evidence record; and the History parts of the private Implementation
-Baseline §15.2 (Navigation and sizing) and §17.1 (the reader notes on `state_transitions` and
-`quota_series`). Those are kept as history. Change this page in the same commit as the code it
-describes.
+Earlier, for the old window, and still holding:
 
-IDs such as REV-nn, D-nn or STEP_nnn in code comments are private record IDs;
-[REFERENCES.md](../REFERENCES.md) explains them. The rules here stand without them.
-
-Words used here: a **quota window** is the five-hour or weekly (or other provider-reported)
-refill period ([quota readings](quota-readings.md#limits-and-windows)). The **History window** is
-the standalone window this page describes; it is not the app window
-([app lifecycle](app-lifecycle.md#when-the-app-window-opens-and-closes)). *Local activity*,
-*Elsewhere* and *Est. token value* are as defined in
-[product scope](product-scope.md#terms-a-newcomer-needs).
-
-What this page does **not** own:
-
-| Topic | Page |
-|---|---|
-| The **History…** menu item | [Menu actions](menu-actions.md#item-details) |
-| The popover's `History · last 30 days` footer link and the `N more projects ›` row | [popover](popover.md) |
-| Closing the popover or the app window before History opens | [App lifecycle](app-lifecycle.md#when-the-app-window-opens-and-closes) |
-| The `% used` exception for the quota chart, colours (`HistoryTheme`), unknown and known-empty wording, number forms | [Display semantics](display-semantics.md) |
-| Which state a reading is in, critical states, Over quota and Spend control | [State](state.md) |
-| Whether an `over_quota` row is written (group switch, caps, block episodes) | [notifications](notifications.md) |
-| Token counting, `DisplayedTokens`, project grouping (`ProjectGrouping`), local days | [Local usage](local-usage.md) |
-| Prices, the fallback price and the meaning of `≈`, the not-a-bill line | [Estimated value](estimated-value.md) |
-| The work-per-1% series and its math | [Capacity learning](capacity-learning.md#the-work-per-1-series) |
-| What the shadow tables do with the fold's windows | [Forecast](forecast.md#shadow-outputs) |
-| Tables, what writes them and how long they are kept | [Storage](storage.md#tables-by-purpose) |
-| Hover-card timings and grammar shared with the day strip | [explanations](explanations.md) |
+23. **A recorded stop is the stop record's** (4 December 2026). A stop is worked out from the
+    record of reading runs, Over quota and Spend control alike, whatever the notification switches
+    say ([the stop record](stops-and-plan-check.md#the-stop-record)).
 
 ## Why it exists
 
-The popover answers "am I safe right now". History answers what happened over the last 30 days:
-what mattered last week, how the provider's quota windows ended, where local work went, and what
-happened when access stopped. It reads two kinds of evidence with different reach, and keeps them
-apart: the local token records, which are permanent and backfilled, and the poll-side records,
-which exist only from the day Kvotar started watching.
+A quota app must be able to say how the limits went, not only how they stand now. Before this
+page that record was spread over four modes with their own charts, and people rarely opened it. The plan check
+then took over the investigation: it shows each limit's weeks, run-outs, resets and stops, with
+advice on top. What was left unanswered in one place is the plain record: how often access closed,
+how close each limit came, and how much work was done, for a period the reader chooses.
+
+## The page
+
+From top to bottom:
+
+1. **Header:** the title `History` and the period switch.
+2. **Lead:** an eyebrow with the period and its dates, the headline, one supporting line, and the
+   `Partial history` mark when it applies.
+3. **Limits table.**
+4. **Work table.**
+5. **Footer:** one note line and the Plan Check link.
+
+Both tables have a label column and one column per tool, Claude then Codex. A tool with nothing in
+either table for the period has no column. A tool with limit facts and no local work keeps its
+column and reads `No local work` in the Work table's first row; its other Work rows are empty. A
+tool with local work and no limit to show keeps its column and reads `No completed limit windows to
+show` once, in the first Limits row where its cell is free: never in another tool's model row,
+whose blank says the model is not this tool's; with no free cell, in a row of its own at the top
+with no label. Its `Unavailable` cell and its coverage lines still say what its access record
+allows.
+
+Every string of the page comes typed from the display model (`HistoryPage`, built by
+`HistoryDisplay.page`); the view styles each line by its role and computes nothing.
 
 ## Opening and living
 
-- **One window per process, created on first open.** `AppDelegate` builds one
-  `HistoryWindowController` at launch; the `NSWindow` itself is made on the first `show`.
-  Every later open brings the same window forward. (`App/HistoryWindowController.swift`:
-  `show`, `makeWindow`; `App/AppDelegate.swift`, the History block of the launch wiring)
-- **Chrome.** Titled `History`; titled, closable, minimisable and resizable; default content size
-  860 × 640 pt, minimum content size 560 × 420 pt; centred on first open, then its frame is remembered under
-  the autosave name `Kvotar.History`. Why the default width: wide enough for the two-column
-  layouts to appear on first open; the minimum still lays out in one column. (`makeWindow`;
-  `HistoryView` repeats the minimum)
-- **Kvotar stays an accessory app.** The controller never changes the activation policy; it calls
-  `NSApp.activate(ignoringOtherApps:)` and makes the window key. Reason: a regular policy would
-  grow a Dock icon and an app menu for a window that needs neither. (type comment, `show`)
-- **Closing hides it.** `isReleasedWhenClosed` is false, so the next `show` reuses the same
-  window with a fresh report. Reason: releasing on close would leave the controller holding a
-  freed window. Polling is unaffected.
-- **An account change empties it.** When a tool's live account changes, or is first proven, what
-  is shown was read for the previous account, so it goes at once (`HistoryViewModel.accountChanged`)
-  instead of staying up while the next load runs, and nothing of it comes back: a load that began
-  before the change is dropped when it ends, and the load after the change runs. If that load
-  returns nothing, the window stays empty until a later load returns a report. Mode, provider and
-  selections are the reader's place and stay. An open window loads again; a closed one loads at
-  its next open. It also loads again when the one-time session-owner
-  pass finishes ([local usage](local-usage.md#sessions-by-account)), and when a past-readings
-  import wrote its rows, which the Plan check reads at once
-  ([stops and plan check](stops-and-plan-check.md)). (`HistoryWindowController.accountChanged`;
-  tests `HistoryViewModelReloadAfterChangeTests.testAccountChangeClearsTheExperienceAndANilLoadKeepsNothing`,
-  `testAccountChangeWhileClosedClearsWithoutLoading`, `testSameAccountRefreshNeverBlanks`,
-  `testAsResultReadyAsBClearsNeverReappears`,
-  `PollCoordinatorAccountSwitchTests.testOpenHistoryRefreshesAtFirstProofAndSwitch`)
-- **Every open reloads, and so does every focus.** `show` resets the view (`prepareForOpen`), then
-  reloads. `windowDidBecomeKey` only reloads. Reason: a first-launch window fills in as the launch
-  backfill lands rows, and re-focusing an open window must keep the reader's place and any
-  destination it was sent to. (`show`, `windowDidBecomeKey`)
-- **Loading never blanks the window.** A reload already running absorbs a second request. A
-  reload that returns no report keeps the previous screen. Before the first report the body reads
-  `Reading local records…` while loading and `No local records yet.` otherwise; the report is
-  missing only when the app has no database. A small progress spinner sits in the header while
-  loading. (`HistoryViewModel.reload`; `HistoryView.body`; `PollCoordinator.historyReport`;
-  test `HistoryViewModelSelectionTests.testReloadWithANilReportKeepsThePriorExperience`)
-- **One pricing path.** The report is built through the attribution engine's own pricing engine,
+(`App/HistoryWindowController.swift`, `HistoryPageViewModel`)
+
+- **One window per process, made on first open.** `AppDelegate` builds one
+  `HistoryWindowController` at launch; the window itself is made on the first `show`, and every
+  later open brings the same window forward. Both doors, the menu item `History…` and the popover's
+  `History ›` footer, call the same `show`.
+- **Kvotar stays an accessory app.** The controller never changes the activation policy; it
+  activates the app and makes the window key. Reason: a regular policy would grow a Dock icon and
+  an app menu for a window that needs neither.
+- **Closing hides it.** The window is not released on close, so the next open reuses it. Polling is
+  unaffected.
+- **Loading never blanks the page.** Before the first page the body reads `Reading local records…`
+  while a read runs and `No local records yet.` otherwise. A read that gives nothing keeps what the
+  page held (below).
+- **One pricing path.** The page's value is priced by the attribution engine's own pricing engine,
   so History and the popover cannot disagree about a dollar
   ([estimated value](estimated-value.md#spans-and-where-each-figure-shows);
-  `AttributionEngine.historyReport`).
-- **Keys.** Esc drops a day, hour or quota hover card (`HistoryView`, `onExitCommand`;
-  `HistoryViewModel.releaseDayPeek`). The quota chart takes ← and → (see *Explore quota*). The controller installs no ⌘W or ⌘Q handling (see Known
-  gaps).
+  `AttributionEngine.historyPageFacts`).
+- **Three pages in memory.** While the window is open it holds a page for each period. An open
+  reads `30 days`, then `7 days` and `12 months` behind it; a period the reader picks always goes
+  first. Closing the window drops all three; nothing is kept on disk.
+- **One worker, one read at a time.** It always reads the page wanted now. Of the pages owed a
+  read (not held, or stale), the one asked for goes first while it is not held, and its owed
+  refresh goes first once; after that refresh the others owed a read go before it again, the one
+  tried longest ago first (`30 days`, `7 days`, `12 months` for pages never tried). The turn
+  counts attempts, never what a page holds, so neither a page that keeps failing nor a zone change
+  that moves midnight can keep the other two from being read, and a window opened just before
+  midnight corrects the page on screen before it reads the others. The period is picked just before the read starts,
+  after any owner-pass wait and after a dropped read has ended (`PollCoordinator.historyPage(pick:)`
+  calls back once), and the page is stamped with the writes counted and the local day at that
+  moment: a write before the pick is in what it reads, a write after it leaves that page stale,
+  owing it exactly one more read.
+- **A read that gives nothing** keeps what the page held, with its old stamp, so it stays stale and
+  on screen. It is not tried again by itself: a write after it, a new local day, a focus or asking
+  for it does, once each.
+- **Stale together.** Every committed write the page reads makes every held page stale: a poll,
+  every local flush the watchers commit (an ordinary turn in a session already seen too), stop
+  evidence that a Codex report commits between polls, a backfill, owners assigned (one notice per
+  pass), imported readings. The write is counted the moment it is committed; the window lets the
+  worker read for it when about 1.5 s have passed since the first write of a burst, so a burst is
+  one refresh, and a page whose read was picked after the write is not read again for it. Held
+  pages stay on screen and are read again quietly, keeping the reader's scroll position. A page
+  read on another local day is stale (the day is compared, never ordered); one already read on the new day is not, however often the
+  day is checked (on wake, at midnight, on a clock or zone change and on focus). A focus with fresh
+  pages reads nothing.
+- **Closing stops the window's work.** The running read is cancelled and its result dropped, and
+  nothing is read while the window is closed. A cancelled read stops at its next step: before
+  each tool's limits read, each work read and the pricing, between attempts, and while it waits on
+  an owner pass. A read dropped by a close or an account change is kept until it has ended, and the
+  next read waits for it: two never read at once.
+- **An account change empties the page and all three held pages at once,** and nothing read before
+  it comes back. The coordinator tells the window in the same step that moves the account, before
+  its first suspension, and a History read waits while the switch is being published, so neither a
+  held page nor a new read can show the outgoing account. An open window reads again on the same
+  period; a closed one reads nothing until its next open. A pass that holds local reads for a first
+  account does the same at its start.
+- **One account per tool on one page.** The limit facts and the work facts are read in two
+  transactions; the page is kept only when both name the same account for each tool and a look
+  after them still does. Each transaction must resolve its owner: one whose owner lookup failed is
+  read again like a mismatch. A source that fails after the owner was resolved keeps that owner, and
+  its cells say it was not read; the stop record's start among them, which leaves the stops unread
+  and the rest shown. Otherwise it is read again, up to four times, then nothing new is
+  shown (`HistoryReportReader.pageFacts`).
+- **Size.** It opens at 860 × 640 pt and keeps the size and place it was left at, under a new
+  saved-frame name (`Kvotar.HistoryPage`) so the frame the earlier window saved is ignored once. The
+  smallest is 560 × 420 pt of content, title bar not counted, also after a resize or a smaller saved
+  frame; there every line wraps inside its cell and nothing is cut short. The content, header
+  included, is at most 960 pt wide and centred. Under the header the whole page scrolls as one.
+- **The Plan Check link** opens the Plan Check window in its ordinary opening. History stays open
+  behind it.
 
-## Arriving with a destination
+## Whose history it is
 
-Two doors open the window in its **ordinary opening**: the **History…** item of the right-click
-menu (or its `⋯` twin in the app window) and the popover's footer link. Both pass no destination. Ordinary opening means: Weekly recap, the newest
-completed week, every mode's provider control reset to `All`, no scope banner, no pinned quota
-window, no hover card. (`HistoryViewModel.prepareForOpen`;
-`MenuBarController.onOpenHistory`, `AppViewModel.openHistory`; tests
-`HistoryViewModelDestinationTests.testNoDestinationKeepsTheOrdinaryOpening`,
-`HistoryViewModelNavigationTests.testOpeningResetsEveryModesProvider`)
-
-A link that needs more passes a typed `HistoryDestination`: a mode, an optional provider, an
-optional scope (a local day, or a completed Monday–Sunday week), an optional focus, and an
-optional banner string. Nothing is a URL and nothing is parsed on arrival. Reason: a string the
-receiver parses can drift from the link that built it. (`Model/HistoryDestination.swift`)
-
-| Producer | Destination | On arrival |
-|---|---|---|
-| Popover `N more projects ›` | Explore usage, that provider, the local day the section described, a `projects` focus, no banner | That day is selected; the day's project rows are what the popover's overflow pointed at |
-| A recap evidence link | The mode holding the evidence, the provider where the fact is one provider's, the exact week, a banner | The banner shows; the mode still shows all 30 days |
-| A quota window's `Recorded block` link | Hard blocks, that provider, a banner naming the window | The banner shows; no week is scoped |
-| A hard block row's `Quota window` link | Explore quota, that provider, a `quotaWindow` focus naming the window by its id, a banner naming the block | The banner shows; that window is selected and its detail pinned; no week is scoped |
-
-- **The day is captured at click time and matched by calendar day.** A midnight between the
-  click and the load cannot move the target, and the oldest column, which starts mid-day, still
-  matches. A day the page does not have falls back to the page's own default.
-  (`HistoryDestination.projects`, `AppViewModel.openProjectHistory`,
-  `HistoryViewModel.selectedEntry`; tests
-  `HistoryViewModelDestinationTests.testTheDayIsMatchedByCalendarDayNotByInstant`,
-  `testAForeignDateFallsBackToTheInitialSelection`, `testProviderIsAppliedBeforeTheDay`)
-- **The provider is set before the day**, because changing the provider clears the day selection.
-- **Weekly recap is never a link target.** A recap link always points out of the recap at the
-  evidence behind a claim.
-- **Inside the window, links navigate without reopening.** `navigate(to:)` applies the
-  destination and remembers the recap week the reader was on. (test
-  `HistoryViewModelNavigationTests.testAnEvidenceLinkOpensItsModeWithARemovableBanner`)
-- **The banner** reads `From weekly recap · <provider> · <span>` (provider only when the link
-  has one), `From quota window · <provider> · <span>` or `From hard block · <provider> · <date>,
-  <time>`. It is built beside the link, so the two
-  cannot drift. It carries `Back to weekly recap`, which returns to the recap week the link came
-  from, and a clear button (`Clear scope`), which drops the banner and keeps the provider.
-  (`HistoryDisplay.recapLink`, `quotaBlockLink`, `blockWindowLink`; `ScopeBannerView`;
-  `HistoryViewModel.clearScope`, `backToWeeklyRecap`; test
-  `testBackToWeeklyRecapReturnsToTheWeekTheLinkCameFrom`)
-- **A window focus pins that window.** The destination names it by `QuotaWindowOutcome.id`
-  (provider, reset and width), the id a click selects, so nothing is parsed on arrival. The pin
-  is applied after the mode and the provider, whose setters drop it; a reload that no longer
-  holds the window drops it silently, and clearing the scope drops it too. The reader's own
-  selection then replaces it. (`HistoryDestination.quotaWindow`, `quotaWindowID`;
-  `HistoryViewModel.navigate`, `prepareForOpen`; tests
-  `HistoryViewModelNavigationTests.testABlockRowsLinkPinsItsWindowOnExploreQuota`,
-  `HistoryViewModelDestinationTests.testAQuotaWindowDestinationArrivesPinned`)
-- **A scope moves attention; it never re-bases a figure.** A week scope dims quota points outside
-  the week and pins the first window inside it, selects the newest active day of that week on
-  Explore usage, and highlights event rows inside the week. Every sentence still describes all
-  30 days. A scope without a week narrows nothing. The reader's own selection beats the scope.
-  (`resolvedQuotaPoint`, `selectedEntry`; tests `testAScopedWeekPinsTheFirstQuotaWindowInsideIt`,
-  `testAScopedWeekSelectsADayInsideItOnExploreUsage`, `testAScopeWithoutAWeekNarrowsNothing`,
-  `testTheReadersOwnSelectionOutranksTheScope`)
-- **An ordinary open after a destination resets it.** (test
-  `HistoryViewModelDestinationTests.testAnOrdinaryOpenAfterADestinationResetsIt`)
-
-## Four modes, one report
-
-- **Modes, in order:** `Weekly recap | Explore quota | Explore usage | Hard blocks`, as an
-  underline tab row under the title. Weekly recap is the ordinary-open default. Each mode has a
-  fixed subtitle under the title (`Weekly recaps and the evidence behind them`, `Explore
-  provider-reported quota history`, `Explore recorded local activity`, `Investigate recorded
-  interruptions`), and the three evidence modes add a grounding sentence under the mode name.
-  (`HistoryExperience.Mode`: `label`, `windowSubtitle`, `evidenceSubtitle`; test
-  `HistoryExperienceContractTests.testModeLabelsAreTheDecidedNames`)
-- **A provider control on the evidence modes only.** `All | Claude | Codex` (`All`, then one per
-  tool in report order), one selection **per mode**: choosing Codex while investigating a block
-  does not re-scope Explore usage. Weekly recap has no provider control; it is cross-provider by
-  construction, its payload lives once at the root. (`HistoryViewModel.provider`; tests
-  `HistoryViewModelNavigationTests.testEachEvidenceModeKeepsItsOwnProvider`,
-  `HistoryExperienceContractTests.testRecapIsCrossProviderAndLivesAtTheRoot`)
-- **Switching is instant and stored nowhere.** One report builds every mode × provider payload
-  up front (`HistoryDisplay.experience`), so a control change reads memory, never the database.
-  Changing the provider clears the day and point selection; changing the mode releases a pinned
-  quota window; either change drops any hover card and scrolls to the top. Nothing is persisted across opens.
-  (`HistoryViewModel`; `HistoryView.content`; tests
-  `HistoryViewModelSelectionTests.testProviderChangeClearsTheDaySelectionAndModeChangeKeepsIt`,
-  `HistoryViewModelNavigationTests.testChangingModeOrProviderReleasesThePinnedWindow`)
-- **SwiftUI computes nothing.** Every string, grouping, total, empty state, chart fraction and
-  destination comes typed from `HistoryExperience`; a view multiplies a supplied 0–1 fraction by
-  a size and nothing more. Reason: the window cannot then format a figure differently from the
-  model its tests pin. (`HistoryExperience` type comment)
-- **Header.** Title `History`; the evidence modes carry the eyebrow
-  `Last 30 days · <start> – <end>`. (`HistoryScreen.Header`)
-- **Footer, always:** `Local Claude Code and Codex records on this Mac · evidence horizons vary ·
-  prices v<version> (<date>)`; `prices v<version>` when the table has no date, and no prices
-  part when no table stamp loaded.
-  (`HistoryDisplay.experienceFooter`; tests `testFooterNamesTheRecordsTheHorizonsAndThePrices`,
-  `testFooterWithoutAPricingStampOmitsTheSegment`)
-- **Not-a-bill line.** Wherever an Est. token value is visible, `Priced at published API rates
-  for each model. Not a bill.` sits with it (`HistoryDisplay.pricingNote`, `recapNotABill`;
-  [estimated value](estimated-value.md#the-value-note)).
-- **Empty.** When no tool has local work, watching history, account changes, blocks or a
-  work-per-1% series, the body reads `No local Claude Code or Codex activity in the last 30
-  days yet.`; the mode tabs stay, the provider control is not shown. A tool watched but locally idle is **not** empty: its quota
-  and block evidence still show. (`HistoryDisplay.isBlank`, `emptyReportMessage`; tests
-  `testEmptyReportKeepsControlsAndSaysSoOnce`, `testAWatchedButIdleToolIsNotBlank`)
-
-### Rules every mode keeps
-
-- **`All` is not a third provider.** No token, session or model figure is ever summed across
-  Claude and Codex; the render model has no field for a combined token total. Sessions and
-  threads keep their own nouns. A combined Est. token value may appear once, subordinate, only
-  when both providers have work. When only one provider has work, `All` drops the provider tags.
-  Reason: the two tools count tokens differently
-  ([local usage](local-usage.md#counting-tokens)). (tests
-  `HistoryExperienceContractTests.testNoCombinedTokenFigureAppearsAnywhereOnAll`,
-  `HistoryExperienceExploreTests.testProviderTotalsAreSeparateAndOnlyDollarsCombine`)
-- **Each provider keeps its own scale.** On `All`, every local-activity bar (day strip, weekly
-  rows, hour chart, ranked-row tracks) is a share of that provider's own busiest bucket. Fractions
-  are geometry, never a cross-provider comparison. (`experienceDayStrip`, `providerWeekly`,
-  `experienceHourChart`; tests `testAllStripNormalisesEachProviderAgainstItsOwnBusiestDay`,
-  `testChartNormalisesEachProviderAgainstItsOwnBusiestHour`)
-- **Known empty is not unknown.** A day or week with no work reads `No activity` (and `$0.00`);
-  `—` means not recorded or not derivable; an absent group is omitted, never a row of dashes.
-  ([display semantics](display-semantics.md#unknown-missing-and-stale); test
-  `HistoryExperienceExploreTests.testUnknownOptionalValuesStayAbsentOrDashed`)
-- **No polling words, no stated allowance size, no accusation.** Copy never says `steady`, never
-  states how big an allowance is, and never claims a provider cut it. The polling-word copy rule
-  belongs to [display semantics](display-semantics.md#the-copy-rule-no-polling-words); History's sweep
-  is its own list (test `HistoryExperienceChartTests.testNoPayloadEverSaysSteadyOrNamesPollingInternals`).
-- **Retired words.** `Est. API value`, `Explore days`, `Cost` and `No typical block time yet`
-  never render. (test `testNoRenderedStringUsesRetiredVocabulary`)
-- **Recap prose is recomputed on every open and never stored.**
-
-## The 30-day report
-
-`HistoryReportReader.report(now:calendar:)` builds one `HistoryReport`: a period of exactly
-30 × 24 hours ending now, and one `ToolReport` per tool (Claude, then Codex), plus the pricing
-table stamp. (`History/HistoryReportReader.swift`; `History/HistoryReport.swift`:
-`periodDays = 30`)
-
-- **One account per tool** ([decision 0006](../decisions/0006-accounts.md)). Every quota-side
-  section of a tool reads one owner, decided once per report (`SQLiteStore.historyOwner`): the live
+- **One account per tool** ([decision 0006](../decisions/0006-accounts.md)). Every limit fact of a
+  tool reads one owner, decided in the read's own transaction (`SQLiteStore.historyOwner`): the live
   account's own rows, plus the rows recorded before accounts were tracked when that account adopted
-  them. Another account's rows are never shown. This holds for both tools. When the owner cannot be
-  read, no quota-side row is shown, because rows that name no account could be another account's
-  adopted history. In the "account not identified" mode the history is its own and is never
-  merged into a named account. Local figures read the live account's sessions, plus the sessions
-  that name no account when it is the tool's first identified account, whether or not it adopted
-  older rows
-  ([local usage](local-usage.md#sessions-by-account)); with no account proven yet every session of
-  the tool. While a tool's one-time pass over past sessions runs and its live account is the
-  tool's first identified account, the report is not read: when the pass starts an open window
-  drops its content, and the load waits under the window's own loading state
-  (`Reading local records…`) until the pass is done. A report read while a pass started or ended
-  is read again before it is published, and a load cancelled while waiting reads nothing. So a
-  partial local side is never shown ([local usage](local-usage.md#sessions-by-account)).
-  (`PollCoordinator.historyReport`, `holdsLocalRead`; tests
-  `PollCoordinatorClaudeAccountTests.testFirstAccountShowsLoadingWhileThePassRuns`,
-  `testHistoryReadsAgainAcrossAPassAndStopsWhenCancelled`)
-  (`HistoryReportReader.toolReport`; tests
+  them. They carry no mark. Another account's rows are never shown, for either tool. When the owner
+  cannot be read, no limit fact is shown, because rows that name no account could be another
+  account's adopted history. In the "account not identified" mode the history is its own and is
+  never merged into a named account. (tests
   `HistoryReportReaderAccountTests.testLegacyReadWithNullUnidentifiedAAndB`,
   `testHistoryOwnerFollowsTheAdoptionMark`, `testAdoptedRowsShownOnlyUnderAdopterAndNeverSeedForecast`,
-  `testFailedOwnerLookupShowsNoQuotaRows`, `testUnidentifiedHistoryIsNeverAdopted`,
+  `testFailedOwnerLookupShowsNoQuotaRows`, `testUnidentifiedHistoryIsNeverAdopted`)
+- **Local work** reads the live account's sessions, plus the sessions that name no account when it
+  is the tool's first identified account, whether or not it adopted older rows; with no account
+  proven yet, every session of the tool ([local usage](local-usage.md#sessions-by-account)). (tests
   `testOtherAccountsSessionAddsNothingToTokensProjectsOrValue`,
   `testFirstAccountReadsItsOwnAndUnownedSessions`,
   `testFirstAccountReadsUnownedSessionsWithNoOldQuotaRows`)
-- **Rows from before accounts were tracked carry no mark.** They are shown under the account
-  that adopted them like its own: no note in any view, and the charts' lines run through the
-  moment of adoption without a break. (test
-  `HistoryExperienceAccountTests.testAdoptedHistoryIsDrawnThroughWithNoMark`)
-- **`Account not identified`** is the caption under the tool's title in Explore quota in the
-  "account not identified" mode (Codex with no sign-in file, Claude with a refused profile);
-  nowhere else. (test `testUnidentifiedModeIsCaptioned`)
-- **Never throws.** A failed read empties that part of that tool's section; the window degrades
-  to fewer rows, never a blank page, and never invents a zero or a project. (type comment; test
-  `HistoryReportReaderTests.testEmptyCorpusYieldsEmptyReportNotZeros`)
-- **Calendar time, never plan windows, for local work.** Reset times exist only in poll data and
-  cannot be rebuilt for the past, so local work is bucketed by local calendar day and by 7-day
-  span. Reason: a window-aligned report would show nothing from before install, which is what the
-  backfill exists to show. (`HistoryReport` type comment)
+- **The owner pass.** While a tool's one-time pass over past sessions runs and its live account is
+  the tool's first identified account, the page is not read: when the pass starts an open window
+  drops its pages, and the read waits under the loading line until the pass is done. A read across
+  a pass that started or ended is read again before it is published, and a read cancelled while it
+  waits reads nothing, so a partial local side is never shown. (`PollCoordinator.historyPage`,
+  `holdsLocalRead`; tests `PollCoordinatorClaudeAccountTests.testFirstAccountShowsLoadingWhileThePassRuns`,
+  `testTheHistoryPageReadsAgainAcrossAPassAndStopsWhenCancelled`)
 - **Two horizons, never equated.** Local token records are permanent and backfilled
-  ([local usage](local-usage.md)); they can fill the whole 30 days on a new install. Poll-side
-  records (quota windows, blocks, account changes, critical observations, the work-per-1% series)
-  start at `watchingSince`, the oldest `history_rollups` hour for the tool, and are absent until
-  the first rollup exists. To History a `history_rollups` row is one tool-hour of poll readings
-  (lowest, highest and last used percent, and the last reset), kept permanently: its oldest hour
-  dates the watching, and its primary resets give a block its lockout (see *Hard blocks*). The
-  work-per-1% series also reads it ([capacity learning](capacity-learning.md#the-work-per-1-series));
-  what writes the table and how long it is kept is [storage](storage.md#the-retention-job)'s. `notification_events` and `state_transitions` are also deleted after
-  90 days ([storage](storage.md#the-retention-job)); the 30-day period sits inside that.
-  (`SQLiteStore.watchingSince`)
-- **Local work reads one table.** Every local figure comes from `local_usage_events` joined to
-  `local_sessions`, not from `session_summaries`. Reason: a summary exists only after a session
-  has been idle 24 hours, so the latest day would disagree with the totals beside it.
-  (`Storage/SQLiteStore+History.swift`, file comment)
-- **31 day slots.** The period starts at an arbitrary time of day, so it touches 31 local days;
-  the oldest is a sliver, clipped at the period start and marked partial. A day with no work is
-  present with zeros. An hourly row lands in the day its hour starts in (exact in whole-hour
-  zones, up to an hour of skew in half-hour zones, never a lost token). Day sums equal the period
-  total by construction. (`dayBuckets`; tests
-  `testDaysCoverEveryLocalDayOfThePeriodOldestFirstWithAClippedFirstDay`,
-  `testDaySumsEqualThePeriodTotal`, `testTheSameEventBucketsIntoADifferentDayInADifferentZone`)
-- **Five 7-day buckets.** Walking back from now: four full weeks and a two-day remainder marked
-  partial. The busiest-week comparison skips the partial one. (`weekBuckets`; tests
-  `testWeekBucketsAreFourFullWeeksPlusOnePartialNewestFirst`,
-  `testBusiestCompleteWeekIgnoresThePartialBucket`)
-- **Projects and sessions.** Project rows are one per stored working directory
-  (`ProjectGrouping`), the same basis the popover's daily report uses, so the two lists agree row
-  for row ([local usage](local-usage.md#todays-local-report)). That includes the same effective
-  project: a worktree session's stored repository when it has one, and a Claude built-in
-  worktree's repository by text, in the period rows, the day rows and the session labels
-  ([local usage](local-usage.md#worktrees)). Rows are grouped before the top-5
-  cut. Top sessions are priced per event model.
-  (tests `testReaderGroupsProjectRowsBeforeTruncationAndLabelsSessionsTheSameWay`,
-  `testAContainerFolderSessionNeverAbsorbsTheReposBeneathIt`,
-  `testDayProjectRowsAreOnePerStoredFolder`,
-  `testWorktreeSessionsJoinTheirRepositoryInEveryHistoryView`,
-  `testTopSessionsPricePerEventModelAndTruncateToLimit`)
-- **Per-model values.** Each model row is priced on its own; a day's value is the sum of its
-  rows, and a day row priced at the fallback rate is flagged for the recap's `≈`. Repricing runs
-  on every open against today's table. (tests
-  `testDayModelValuesAlignWithTheirTotalsAndSumToTheDayValue`,
-  `testDayModelValuesMarkFallbackPricing`)
-- **Account changes** are the `discontinuity_events` of five kinds (`plan_changed`,
-  `window_added`, `window_removed`, `window_width_changed`, `early_reset`), plus `account_rebound`
-  (the Claude app, below) and `account_switched`. The rows are the shown owner's, except
-  `account_switched` and `account_rebound`, which are read for the whole tool: a switch belongs to
-  both accounts it joins and shows under either. A Claude app reconnect is folded into the switch
-  it led to: dropped when the first switch after it, before any other reconnect, arrives at the
-  account the reconnect names; a reconnect recorded before it named an account folds into the
-  first switch within an hour (`reboundFoldWindow`). Otherwise it keeps its own row. Plan rows are collapsed
-  on the way out by `PlanChangeStability.settled`: a pair of plan names trading places three times
-  or more is two sources disagreeing, not an account changing. Stored rows are untouched.
-  (`accountChanges`; tests `testAccountChangesCarryWindowFactsAndCollapseAFlappingPlanPair`,
-  `HistoryReportReaderAccountTests.testClaudeReconnectFoldsIntoTheSwitchToItsAccountWhateverTheTime`)
-- **Critical observations** are `state_transitions` entries into At risk, Bad timing, Over quota
-  or Spend control: an instant and the stored utilization, never an interval, and never why.
-  (`SQLiteStore.criticalStateEntries`; test `testCriticalObservationsAreTypedBoundedAndOldestFirst`)
-- **Quota windows and weekly limits** come from the fold below. The work-per-1% series is built by
-  [capacity learning](capacity-learning.md#the-work-per-1-series) over
-  `[max(period start, watchingSince), now)`.
-- `evidenceFrom` (the tool's oldest local event) is computed but read only by a dead helper (see
-  Known gaps).
+  ([local usage](local-usage.md)). Kvotar's own limit readings and its access records start when
+  it began watching; weekly readings a tool kept from before then can start the weekly record
+  earlier and show a week at 100 %, never a stop (*One record, many dates*). *Coverage* says where
+  each starts.
+- **Only the live account's history is shown.** A remembered account's history is kept and shown
+  nowhere; the `Changes` row dates the switch (*Known gaps*).
+
+## The period
+
+- **Whole local days.** `7 days` is today and the six local days before it. `30 days` is today and
+  the 29 before. `12 months` runs from the day after the same date last year to today. A period
+  starts at a local midnight and ends now. Today is one of its days from its first instant, also when
+  the page is read at midnight exactly. Reason: a period of 30 × 24 hours touches 31 dates, and
+  the page would then say `31 active days` under `30 days`.
+- **Dates shown once,** in the eyebrow: `Last 30 days · Nov 20 – Dec 19, 2026`.
+- **Every ordinary open starts on `30 days`,** from the menu item and from the popover's footer
+  alike. A focus keeps the period. The choice is not saved.
+- **The switch moves at once.** A held page swaps in at once, without dimming. A page not held
+  yet: the page on screen stays, drawn at 45 % opacity, with a small progress mark beside the switch,
+  until it lands. Meanwhile the dimmed page is hidden from VoiceOver; the switch stays readable and
+  the progress mark says `Reading local records…`. A period asked for that could not be read sets
+  the switch back to the page on screen.
+- **Changing the period reads the record again.** It never changes a fact; it only selects dates.
+
+## One record, many dates
+
+Every limit fact on the page comes from the records the plan check reads, through their own rules for a stop, a window and its end. One tool's evidence for the live
+account is read in one database transaction, and becomes **one dated record per limit and
+window** (`HistoryLimitFacts.Window`). Every count, highest reading and newest window on the page is
+a selection of those records, so no figure can drift from the windows behind it.
+
+| Fact | Comes from |
+|---|---|
+| Unavailable, how often and for how long | The stop record and `StopReader` ([the stop record](stops-and-plan-check.md#the-stop-record)) |
+| Weekly and model limits by week | Every stored weekly reading, Kvotar's and the ones a tool kept earlier. Claude: the window fold (*The quota-window outcome fold*). Codex: the plan check's window ends (`LimitWeeks.windowSpans`), from the readings, the record of weekly windows and OpenAI's saved report |
+| 5-hour windows, and windows a month long | The window fold, by width |
+| Calendar months | The monthly readings of the stop record, by the reset read with them (`MonthlyRecord`) |
+| Early resets, plan and window changes | `discontinuity_events`, through the account-changes read (*Account changes*) |
+
+**The record.** Each window holds its limit, its scheduled and its actual end, whether it ended
+early, its highest reading, its first reading at 100 % and what the stop record says of access
+then, whether it was watched to its end, its last reading, the plan held at its start, at its end and
+at that first reading, and whether the plan changed inside it.
+
+Rules that follow:
+
+- **The period only selects.** A stop counts in the period when one of its closings starts in it.
+  A window counts when its actual end falls in it; an end exactly at the report time does not. Local
+  work counts by the day of the request. A stop or window that began before the period and falls in
+  it by this rule is read whole, not cut at the period's edge: a first reading at 100 % before the
+  period stays that window's first.
+- **The end comes first.** Where a window ended is worked out before it is decided which readings
+  are its own, whether it is finished and how near its end it was last read. A Codex window ends at
+  its reset, or earlier where the record of weekly windows, OpenAI's report or another window's
+  reading says so. A window whose reading was taken away with nothing in its place may come back, so
+  it ends nothing. A Codex model's week that shares the account's reset ends with the account's.
+- **Ended early** means more than 60 seconds before the scheduled reset, the plan check's own test.
+- **Seen or partly seen.** A window is seen when it was read close to its end, or at 100 % at any
+  time: use only rises inside a window. Otherwise it is partly seen, and its highest reading is a
+  floor. The same for every limit, monthly ones too.
+- **Nothing read at or after the report time counts.** A run of equal readings that goes on past
+  it keeps only its first figures, and what needs a later one is not said.
+- **The open week, month and window are not counted.** Their readings so far are the popover's.
+- **A longer read.** The plan check reads 93 days and keeps twelve weeks, on the plan held now.
+  History is the record across plans and has neither limit. The account's own
+  readings, its earlier readings and the width changes are read from its whole record for every
+  period, because a reading long before or after a window can say how wide it was, or that it had not
+  started. Runs and the models' own readings are read from forty days before the period, so a window
+  of any length that ends in it is read whole. The stop record, the weekly readings
+  and the quota series are kept permanently ([storage](storage.md#tables-by-purpose)).
+- **What the stop record says of a reached limit.** The stop that holds the first reading at
+  100 % says whether access closed, stayed open with credit spending rising, or stayed open with
+  credits only available, by the plan check's own rule. With no stop there, nothing is said.
+- **Earlier readings.** They join by the limit they name: an account reading never fills a
+  model's week, and a model's reading only its own. A Codex week read only from its logs is a week
+  like any other, with no stop. The Claude desktop app's readings name no reset, so they belong to
+  no week: they prove a high reading on a date and count no week.
+- **One limit never ends or fills another.** Two windows of different widths are two limits, also
+  on one reset, and a change row ends only the limit it is about. A withdrawal ends the window read
+  last before it: its row is named after the reading that came instead, which can be of another width.
+- **A width is never borrowed across a width change.** A Codex reading saved without its width takes
+  the new one from the change on and the old one before it. With no change recorded, it takes the
+  width its reset was read with, however long after the window that reading came. Where these disagree the width is not known, and the reading is no
+  limit's. The same where that reset was read further ahead than a window of that width reaches.
+- **A reading outside a window is not that window's.** A reset further ahead of the poll than the
+  limit's window is wide, by more than 60 seconds, makes the reading no reading of it, for every
+  limit and whether the width was saved or worked out.
+- **A window that has not started is no window.** Codex can send 0 % with a reset that moves on with
+  each poll. The whole run of such zeros is judged together, whatever the time between polls. Those readings are no series of weeks, 5-hour windows or months. A week's
+  are read as the plan check reads a 0 % that names no reset: they end the week before them once
+  another week is read.
+- **Plans.** Flapping plan names are settled from the first day of `12 months` whatever the period,
+  so 7 days, 30 days and 12 months agree. A plan read at the very second of a start or a first
+  100 % is the plan there. Where a plan change replaced a window, the old one keeps the outgoing plan
+  at its end and the next one starts on the incoming; that change is inside neither. Where the two
+  names around a moment differ and nobody read between them, or two names keep trading places, the
+  plan is not known, and neither is whether it changed inside a window that such a gap touches.
+- **What could not be read is not known.** A failed read is never `None recorded` or a count,
+  and a scheduled end never stands in for a recorded one that could not be read
+  (`HistoryLimitFacts.unread`).
+- **Two monthly shapes.** Some plans have a provider window of 28 to 31 days on its own dates,
+  others an amount per calendar month. They are two limits and are never added up.
+
+**Agreement with the plan check** is promised for like facts: a weekly window both read, on the one
+plan the plan check judges, has the same dates, highest reading and first reading at 100 %.
+`PlanCheckSurfacesAgreeTests` compares them window by window, and Plan Check's stops with the
+page's closings for the same 30 days. They differ on purpose where:
+
+- the plan changed: the plan check sets an earlier plan's readings aside, History does not;
+- a week reached 100 % in an earlier reading and closed access later: History says nothing of
+  access at the first reading, and counts the closing in its own row;
+- a week is older than the plan check's twelve, or known only from readings past its 91 days;
+- a week holds no reading, or only an hour's highest: the plan check may draw it, History has no
+  record of it;
+- a Codex model's reset is not the account's: the plan check reads it on the account's weeks,
+  History on its own.
+
+- **No fact is invented for dates without records.** See *Coverage*.
 
 ## The quota-window outcome fold
 
-`QuotaWindowOutcomes.compute` folds `quota_series` readings into one `QuotaWindowOutcome` per
-provider-reported window. It is pure: no store, no clock, no copy. History reads it for Explore
-quota and the recap's weekly lines; the forecast's shadow tables read it to choose the windows
-they learn from ([forecast](forecast.md#shadow-outputs); `ShadowTablesReader`).
-(`History/QuotaWindowOutcomes.swift`)
-
-History's weekly windows (the secondary) also read the weekly samples of polls that left no
-`quota_series` row ([the weekly readings](stops-and-plan-check.md#the-weekly-readings)), for the
-same accounts and slot. At a second both hold, the `quota_series` reading is the one read, so a
-week's last reading before its reset is the one the stop record and the plan check see too.
-(`SQLiteStore.quotaSeriesSecondaryRange`)
+`QuotaWindowOutcomes.compute` folds readings into one `QuotaWindowOutcome` per provider-reported
+window. It is pure: no store, no clock, no copy. The page's limit facts fold Claude's windows and
+every 5-hour and month-long window through it (`HistoryLimitWindows`); the forecast's shadow tables
+read it to choose the windows they learn from ([forecast](forecast.md#shadow-outputs);
+`ShadowTablesReader`). (`History/QuotaWindowOutcomes.swift`; tests `QuotaWindowOutcomesTests`)
 
 - **A reading after its own reset is left out.** A reading polled after the reset it reports
   proves nothing of that window, however high it reads: a poll at the boundary can still carry
-  the old window's 100 %. So it is neither a window's high-water mark nor its hit, here as in the
-  plan check's weeks ([the weekly readings](stops-and-plan-check.md#the-weekly-readings)), and so
-  for the forecast's shadow tables too. (`groupedByAnchor`; test
+  the old window's 100 %. So it is neither a window's highest reading nor its hit, here as in the
+  plan check's weeks ([the weekly readings](stops-and-plan-check.md#the-weekly-readings)). (test
   `HistoryStopRecordTests.testAReadingPastItsOwnResetIsNoHitAndNamesNoLimit`)
 - **A window is its reset anchor.** Readings are grouped by the reset time the provider attributed
   them to, not by runs of polls. Two anchors within 60 s are one window, and a group may span at
   most 120 s from its first anchor. Reason: the endpoint wobbles its reset by a second or so, and
   twins interleave in time; the cap stops a drift of one-second steps from swallowing the next
-  window. It is the same ±60 s span `SQLiteStore.quotaSeries(resetsAtNear:)` selects. The
-  window's reset is the latest anchor in the group. (`anchorJitterTolerance`, `groupedByAnchor`; tests
-  `testAnchorWobbleGroupsAsOneWindow`, `testTwoDistinctAdjacentResetsDoNotMerge`,
-  `testGroupingDoesNotChainBeyondTheSelectableSpan`, `testIdentityIsProviderScoped`)
+  window. The window's reset is the latest anchor in the group. (`anchorJitterTolerance`,
+  `groupedByAnchor`)
 - **No window is invented.** A stretch the provider reported nothing for produces no outcome, never
-  a 0 % window. (tests `testUnobservedStretchProducesNoWindowAndNoZero`,
-  `testEmptySeriesProducesNoWindows`)
+  a 0 % window.
 - **Width, and why it can be trusted** (`WidthEvidence`), in order: the newest reading in the group
   that stored a width (`recorded`); for Claude, the provider's fixed field width, five hours for
   the primary and seven days for the weekly (`providerContract`); for Codex, a recorded
   `window_width_changed` boundary on the matching side (`recordedChange`); otherwise `unknown`.
   Never from a plan name, a neighbouring window or today's snapshot. A Codex group read across a
   width change, or with conflicting boundaries, stays unknown. An unknown width means an unknown
-  start. (`resolvedWidth`; tests `testWidthComesFromTheNewestRowThatCarriesOne`,
-  `testClaudeLegacyWidthComesFromProviderContract`,
-  `testCodexLegacyWidthsComeFromRecordedChangeBoundary`,
-  `testUnprovenLegacyCodexWidthNeverInheritsANeighboursWidth`,
-  `testMalformedWidthChangeDoesNotInventCodexWidth`,
-  `testRecordedWidthWinsOverAConflictingChangeBoundary`)
+  start. (`resolvedWidth`)
 - **How it ended** (`Ending`): `earlyReset` or `withdrawn` (from `early_reset`,
   `window_demolished` or `window_removed` events), else `reachedReset`. A break is matched to the
-  window it ended by the anchor it names (`window_removed`: the window read last before it).
-  It counts only if it is more than 60 s before the scheduled reset and not before the window's
-  last reading. Reason: a natural reset logged a few seconds late is not an early end, and a
-  window dropped and then restored under the same anchor was not ended by the drop. `endedAt` is
-  the break's time for an early end, else the reset. (`breaksByGroup`, `ending`; tests
-  `testEarlyResetRecordedOnTheNextPollEndsTheOldWindow`,
-  `testDemolitionJustAfterTheScheduledResetIsANormalReset`,
-  `testRemovalGoesToTheWindowReadLastBeforeIt`,
-  `testADropFollowedByMoreReadingsOfTheSameAnchorEndsNothing`,
-  `testBreakNamingAnotherAnchorIsIgnored`)
-- **How much was watched** (`Completion`):
+  window it ended by the anchor it names (`window_removed`: the window read last before it). It
+  counts only if it is more than 60 s before the scheduled reset and not before the window's last
+  reading. Reason: a natural reset logged a few seconds late is not an early end, and a window
+  dropped and then restored under the same anchor was not ended by the drop. `endedAt` is the
+  break's time for an early end, else the reset. (`breaksByGroup`, `ending`)
+- **How much was watched** (`Completion`): `current` while `endedAt` has not passed, and left out
+  of every completed count; `completedFull` once ended and seen at 100 % or read within the
+  tolerance of its end; `completedPartial` when the last reading came earlier, so its highest
+  reading is a floor. The tolerance is two base poll ticks, the age at which the freshness stamp
+  turns amber (`fullObservationTolerance` = `PollBackoffPolicy.freshnessAmberAge`;
+  [display semantics](display-semantics.md#fresh-and-stale)). A reading at 100 % is an ending
+  however early watching stopped, because use only rises inside a window.
+- **Hit the limit** is the first reading at or above 100 %, from the provider's readings, never
+  from a notification.
+- **The readings stay on the outcome** (`readings`, oldest first), so a window's facts are read
+  from what was recorded.
 
-  | Completion | When | What the high water means |
-  |---|---|---|
-  | `current` | `endedAt` has not passed | The reading so far. Excluded from every completed count, median and comparison |
-  | `completedFull` | Ended, and seen at 100 % or more, or the last reading within the tolerance of the end | The ending value |
-  | `completedPartial` | Ended, last reading earlier than that | A lower bound only |
+**A near-twin.** The popover's `Last window ended at N%` line is [explanations](explanations.md)'
+own: `SQLiteStore.previousWindowOutcome` reads the last window's highest reading and its first
+100 % with no coverage check. Both read `quota_series` by anchor with the same ±60 s rule; they can
+word the same window differently.
 
-  The tolerance is two base poll ticks, the same age at which the freshness stamp turns amber
-  (`fullObservationTolerance` = `PollBackoffPolicy.freshnessAmberAge`;
-  [display semantics](display-semantics.md#fresh-and-stale)). Reason: one number for "we should
-  have heard by now". A reading at 100 % is an ending however early watching stopped, because
-  utilization only rises inside a window. (tests `testCompletedFullWhenObservedInsideTheTolerance`,
-  `testCompletedPartialWhenObservationStoppedEarly`,
-  `testHundredPercentIsCompleteHoweverEarlyWatchingStopped`, `testToleranceIsTwoBasePollTicks`,
-  `testOpenWindowIsCurrentAndKeepsItsRunningReading`)
-- **Hit the limit** is the first reading at or above 100 %, from the provider's readings, not from
-  any notification. `lastReadingGap` is how long before `endedAt` the last reading came.
-- **The readings stay on the outcome** (`readings`, oldest first, time and utilization only), so
-  Explore quota's weekly chart draws a week's climb from what was recorded rather than from a
-  line between windows. (test `testAnOutcomeCarriesItsReadingsOldestFirst`)
-- **Weekly limits** (`WeeklyLimitOutcome`, `HistoryReportReader.weeklyLimits`): the overall
-  weekly is the secondary window folded with the seven-day contract and only the `weekly` breaks,
-  plus any main window that is itself seven days wide (a Codex plan whose only window is weekly),
-  taken as already folded. Each model allowance's seven-day window is folded per limit and slot,
-  with no early ends (none are recorded for model allowances). Five-hour model windows and monthly
-  limits are left out. Overall and model limits are separate entries, never summed; on a shared
-  reset the overall sorts first. (tests in `HistoryReportWeeklyLimitsTests`, among them
-  `testCodexSevenDayMainWindowIsTheOverallWeekly`, `testFiveHourWindowsAreNotWeeklyLimits`,
-  `testOnlyWeeklyBreaksEndTheSecondary`, `testCodexWithdrawnWeeklyIsDatedWhenItEnded`)
+## Account changes
 
-## Weekly recap
+The page and the popover read the recorded changes (`discontinuity_events`) each in its own way.
 
-Answers: *what mattered in the last completed week, and is there one useful change to make next
-week?* A reading column, not a dashboard. (`Model/HistoryDisplay+Recap.swift`)
+The page reads them through one Core fold, `HistoryReportReader.accountChanges`, called by
+`HistoryLimitWindows`: `plan_changed`, `window_added`, `window_removed`, `window_width_changed` and
+`early_reset` for the shown owner, plus `account_switched` and `account_rebound` (the Claude app,
+below), which are read for the whole tool: a switch belongs to both accounts it joins and shows
+under either.
 
-**Not the popover's idle recap.** The popover's "idle recap" is the last ended five-hour window
-shown on an empty window ([local usage](local-usage.md#from-requests-to-figures)). History's
-*Weekly recap* is a completed calendar week. Same word, different things.
+- **A Claude app reconnect folds into the switch it led to:** it is dropped when the first switch
+  after it, before any other reconnect, arrives at the account the reconnect names; a reconnect
+  recorded before it named an account folds into the first switch within an hour
+  (`reboundFoldWindow`). Otherwise it keeps its own entry. (tests
+  `HistoryReportReaderAccountTests.testClaudeReconnectFoldsIntoTheSwitchToItsAccountWhateverTheTime`,
+  `testClaudeReconnectShowsUnderTheLiveAccountAndFoldsIntoItsSwitch`)
+- **A flapping plan pair collapses.** Plan rows go through `PlanChangeStability.settled`: a pair
+  of plan names trading places three times or more is two sources disagreeing, not an account
+  changing. Stored rows are untouched. (test
+  `HistoryReportReaderTests.testAccountChangesCarryWindowFactsAndCollapseAFlappingPlanPair`)
+- **What the page shows of them** is the `Changes` row: plan changes and account switches only
+  (`HistoryDisplay+Page.swift`, `shownChanges`; *The Limits table*). Early resets, window changes
+  and reconnections stay off the page.
 
-- **Which weeks.** Completed local **Monday–Sunday** weeks that intersect the 30-day period, newest
-  first; the newest is `Last completed week`, older ones `Week of <date>`; older and newer arrows
-  walk them and stop at the ends. The current week never appears; the exclusion is in the week
-  list, not a filter. Monday is pinned whatever the locale says, and every boundary comes from
-  calendar arithmetic, so a week across a clock change still ends at local midnight. A week only
-  partly inside the period is **clipped**. With no completed week the mode reads `No completed
-  week yet. The recap covers Monday to Sunday, and appears once a week has finished.`
-  (`Model/HistoryWeeks.swift`; tests in `HistoryWeeksTests`,
-  `HistoryExperienceRecapTests.testCurrentWeekEvidenceReachesNoRecap`,
-  `testNoCompletedWeekYieldsTheEmptyState`)
-- **Coverage note.** A clipped week says `Only part of this week is inside the 30-day horizon, so
-  week totals are not shown.` and withholds every whole-week conclusion (the table, the pattern
-  and calm leads, the day and project observations, and comparisons against it). The note is
-  omitted when the clipped week's own lead (rung 3 below) already names the limit, so it is said
-  once. A week that began before `watchingSince` says `Kvotar began watching <date>, so part of
-  this week has no poll evidence.` The horizon clip outranks the watching date: a clipped week
-  that Kvotar also began watching partway through names the horizon only, in its lead or its
-  note, never both limits. (`recapCoverage`; tests `testAClippedWeekWithholdsWholeWeekConclusions`,
-  `testAClippedWeekWatchedPartwayNamesTheHorizonOnly`,
-  `testAWeekAfterAClippedWeekCarriesNoComparison`,
-  `testAWatchingDateInsideTheWeekIsNamedBesideTheConclusion`)
-- **Five blocks, in order, each omitted when empty** (no empty heading):
-  1. **The lead.** First supported rung wins:
+The popover does not use that fold. Its window facts are read on their own
+(`AppDelegate`, `loadWindowFacts`): `window_added`, `window_removed`, `window_width_changed` and
+`early_reset` of the live account alone, since the last look; no plan change, switch or
+reconnect. A width change and a window added at the same instant are paired into one
+restructuring (`HistoryDisplay.changeEntries`) and named by `DeltaLine.windowFactTokens`
+([explanations](explanations.md#triggers-and-tokens)). An account switch reaches the popover by its own
+path ([explanations](explanations.md#the-account-switch)).
 
-     | Rung | Eyebrow | When | Example |
-     |---|---|---|---|
-     | 1 | `Capacity outcome` | A counted hard block in the week | `Claude ran out of its window once.` (a single monthly block: `Claude reached its monthly limit once.`; a single block known only from a flag or a goal, with no limit seen at 100 %: `Codex was blocked once.`) / `Work stopped 3 times — Claude 2 times, Codex 1 time.`, then how long: once the week holds a recorded stop (counted or not, so a stop on usage credits throughout also switches it), `Closed for about 2h.`, `Closed for about 3h across 2 of 3 blocks; the rest are unknown.` or `How long access was closed is not known.`; with only old rows, the known lockout or `…the lockout is unknown.` |
-     | 2 | `Allowance change` | A plan change, or a window added, removed or re-widened | `Codex recorded plan changed · plus → pro.` + `One recorded change this week.` |
-     | 3 | `Partly covered` | A clipped week nothing above leads | `Only Sep 17 – Sep 20 of this week is inside the last 30 days.` + `Week totals are not shown for a partly covered week.` — the covered span runs from the period's first (partial) day to the week's last; this lead replaces the coverage note, which would say the same thing twice |
-     | 4 | `Work pattern` | A provider's tokens moved 5 % or more against its own previous complete week | `Local token use fell 40% on Claude and 20% on Codex.`; a move of 50 % or more adds a line naming the previous week's figure |
-     | 5 | `Week in review` | Otherwise | Per-provider tokens and active days; `Nothing was blocked and no allowance change was recorded.` on a quiet week; `Nothing was recorded this week.` (plus ` Kvotar has been watching since <date>.` once watching began) when a whole week holds nothing at all |
+## Claude app account reconnection
 
-     An early reset never leads: on an account whose weekly resets early often it would lead
-     every recap; it is said on its weekly line instead. (`recapLeadOrder`, `recapBlockRung`,
-     `recapAllowanceRung`, `recapPartialRung`, `recapPatternRung`, `recapCalmRung`; tests
-     `testRungOneAHardBlockLeadsWithItsKnownConsequence`,
-     `testAClippedWeekLeadsWithItsCoverageLimitAndSaysItOnce`,
-     `testABlockOnAClippedWeekStillLeadsWithTheCoverageNoteBesideIt`,
-     `testABlockWithNoRecoveredResetStillLeadsAndSaysTheLockoutIsUnknown`,
-     `testRungTwoAStructuralAllowanceChangeLeadsWhenNothingBlocked`,
-     `testAnEarlyResetNeverLeadsAndIsNoLongerAnObservation`,
-     `testThePatternLeadCarriesEachProvidersPercent`, `testAHeavyPreviousWeekNamesItsTwoBiggestDays`)
-  2. **This week.** One column per provider with local work; rows `Tokens`, `Est. token value`,
-     `Active days`. A cell compares against the provider's own previous week only when that week
-     is wholly inside the period (`↓40% vs 12.4M`, `↑12%`, `±0%`). Under it once: `Together about
-     $40 · Priced at published API rates for each model. Not a bill.` (the note alone with one
-     column). A value cell carries `≈` when any of that week's work was priced at the fallback
-     rate, with `<Provider> includes models priced at a fallback rate.` beneath. Values of $10 or
-     more are whole dollars (Questions for owner, item 2). The recap is a reading column, capped
-     at 690 pt and centred in the window; the provider columns share that width equally, so the
-     table spans the column like the blocks around it rather than bunching at its left edge.
-     (`recapTable`, `recapDollars`; tests
-     `testTheTableCarriesTokensValueAndActiveDaysPerProvider`,
-     `testOneProviderGetsOneColumnAndNoCombinedLine`)
-  3. **Weekly limits that reset `<span>`.** One line per weekly limit instance that ended in the
-     week (by `endedAt`): `Claude · <date>` → `43% used`, or `reached the limit`. `overall` is added
-     only when a model line stands beside it. A window that ended early says `(reset early)` and is
-     dated when it ended. A line whose last reading came more than 1 hour before the end gets `*`
-     and a footnote `Last reading <N h | N days> before the reset — final use may be a little
-     higher.` — never `at least`. Reason: 1 hour, not the fold's 240 s, because the stricter number
-     would star almost every line on a reading surface. Monthly spend and credit limits stay out of
-     the recap by the maintainer's ruling; the block is about weekly limits only.
-     (`recapLimitLines`, `recapLastReadingGapLimit`; tests
-     `testWeeklyLimitLinesNameTheLimitTheDateAndTheUse`,
-     `testAnEarlyEndedWeeklyIsDatedWhenItEnded`, `testAReachedLimitSaysSoInsteadOfANumber`)
-  4. **Observations, at most two**, in order: an allowance change the lead did not take; a model
-     weekly 10 points or more above its overall at the same reset, else the fullest weekly at 80 %
-     or more; one day with 40 % or more of a provider's value (when it had more than one active
-     day); one named project with half or more of a provider's tokens. The last two are withheld
-     on a clipped week. (`recapObservations`, `RecapWeek.maxObservations`; tests
-     `testAtMostTwoObservationsAndNoFactIsSaidTwice`,
-     `testADayCarryingTheWeekAndATopProjectAreObserved`)
-  5. **Next week** — one action, **only when the week recorded a hard block**: who ran out and how
-     often, then `The reset clock for the current window is on the menu bar before a long run.`
-     and how long, by the lead's rule. A week cuts each stop to its own closings first, so a stop
-     across Sunday midnight gives each week its own length, and a stop that continued on usage
-     credits is not in the recap (`RecapEvidence.blocks`, `recapObservedLength`; tests
-     `HistoryExperienceStopRecordTests.testEachRecapWeekGetsItsOwnLength`,
-     `testRecapLengthsAndTheMonthlyLimit`). `ran out` only when every block saw a limit at 100 %;
-     with a block known only from a flag or a goal it reads `Codex was blocked once this week.`
-     (`was blocked 2 times`, `were blocked` for two providers). (`LimitBlock.limitReached`; test
-     `testABlockKnownOnlyFromASignalNeverClaimsALimitRanOut`) Reason: a block is the one outcome that names a change worth making;
-     anything softer would be advice the evidence does not carry. (`recapAction`; tests
-     `testACalmWeekCarriesNoAction`, `testAHighEndingWindowAloneStillCarriesNoAction`,
-     `testABlockedWeekCarriesExactlyOneAction`)
-- **Evidence links.** Each block and observation may carry one link: `See the blocks` and
-  `See allowance history` → Hard blocks; `See the days` → Explore usage; `See the windows` →
-  Explore quota. Scoped to the week, and to a provider only when the fact is one provider's.
-  (`recapLink`; tests `testEveryEvidenceLinkCarriesItsModeProviderWeekAndRemovableBanner`,
-  `testACrossProviderInsightIsNotScopedToOneProvider`)
-- **No notification, badge or unread state.** The recap exists only when History is open.
+An explicit reconnection to a different verified Claude app account or organisation records an
+`account_rebound` fact. No binding identity is printed or stored in that event; its `new_value` is
+the arrived account's key, the digest a switch row holds. When the switch to that account follows,
+the two are one entry, the switch's (*Account changes*). Neither surface shows a reconnect on its
+own: the page's `Changes` row shows the switch, and the popover does not read reconnects. Claude's series are kept per account like Codex's (*Whose history it
+is*). A stopped source produces no new quota readings before reconnection. Tests:
+`ClaudeAppDisplayTests.testHistoricalSourceAndChangedAccountFact`, `ClaudeAppSourceTests`, and
+`HistoryReportReaderAccountTests.testClaudeReconnectFoldsIntoTheSwitchToItsAccountWhateverTheTime`.
 
-## Explore quota
+## The headline
 
-Answers: *how did the provider-reported quota windows end?* Provider readings, not local work.
-(`Model/HistoryDisplay+Quota.swift`; `Views/History/HistoryQuotaChart.swift`)
+The first level that applies gives the headline and its supporting line.
 
-- **Main window and weekly limit.** The page says `Main account window and weekly limit history.
-  Monthly and model allowances are shown live in the popover and have no recorded history here.`
-  The weekly chart plots the report's **overall** weekly limits (`weeklyLimits`: the secondary
-  weekly, or a main window a week wide); the strip plots the other primary window outcomes
-  (`quotaWindows`), whatever their width, so a monthly primary appears there. A main window that
-  is one of the weekly limits is drawn once, as a curve. Model allowances reach only the recap.
-- **`% used`, 100 % at the top.** The one retrospective exception to "the number says what is
-  left" is defined on [display semantics](display-semantics.md#by-surface); every value is labelled.
-- **One section per provider, two charts.** On `All` the sections stack, Claude then Codex,
-  full width, never side by side and never on one axis or one sentence. The section is titled
-  by the provider (`Claude`); under it, the weekly chart (`Weekly window · % used`, 190 pt)
-  where the provider reported a weekly limit in the period, then the strip (`5-hour windows ·
-  % used`, or `Main account window · % used` when widths differ or are unknown, 130 pt) where it
-  has main windows shorter than a week. Either chart is absent when there is nothing for it; a
-  Codex plan with only a weekly has curves and no strip. The two share the date axis and one
-  hover cursor. A provider with no window, no past reading's dot and no history sentence (see
-  *Past limit readings*) has no section. With none at all: `Quota history starts as Kvotar
-  observes provider windows on this Mac.` (tests `testAllStacksOneSectionPerProvider`,
-  `testAWeeklyOnlyPlanHasCurvesAndNoStrip`, `testAFreshInstallSaysWhereQuotaHistoryStarts`)
-- **One factual sentence per section**, counting Kvotar's own ended windows only (a past window
-  from a tool's records is never counted; a section with no window of Kvotar's has no sentence), with the windows seen to
-  the end as the denominator: `2 of 7 windows seen to the end hit the limit.` or `None of the 7
-  windows seen to the end hit the limit.`, plus `One more ended at or above 80% used.` when it
-  applies; `No window seen to the end yet.` when none. A partly seen window's figure is a floor,
-  so it reaches neither count; it is counted in its own clause, `3 windows were only partly
-  seen.` Below 3 ended windows: `Not enough completed windows to show a pattern yet.`, and the
-  points are still drawn. No advice, no pattern language. (`quotaSummary`, `quotaPatternFloor`;
-  tests `testTheSummaryCountsOnlyCompletedWindows`,
-  `testPartlySeenWindowsAreCountedApartFromThoseSeenToTheEnd`,
-  `testSparseHistoryStillDrawsItsPointsAndSaysSo`)
-- **One point per window, one shape.** Every ended window is a filled dot in the provider's
-  colour: `Ended at N% used` (seen to the end) or `Reached at least N% used` (a lower bound; the
-  same dot at 40 % opacity, the fact in the hover, the detail and the sentence). The open window
-  is a hollow ring, `So far N% used`, in no count, standing at its **last recorded reading**,
-  never at now; its detail's `Reset` row ends `after the period shown`. A window seen at the
-  limit is a red diamond whatever else it is, never colour alone. An ended window's horizontal
-  place is its reset across the period. There is no legend: the ring is labelled `So far` beside
-  it, inside a margin the chart keeps free of the period for it (`QuotaSection.rightMargin`), and
-  a diamond is labelled `Hit the limit` where the model finds room on the chart's own scale —
-  right of the mark, else left, else not at all (`QuotaPoint.inPlaceLabel`,
-  `QuotaSection.inPlaceLabelSides(plotWidth:)`). The sentence carries the counts and the hover
-  card names the rest. Windows join in a 1 pt line at 40 % opacity inside a run (see *Segments*);
-  the open window is never on the line. The short-window strip is 130 pt high. (`quotaPoint`;
-  tests `testPointCopyDistinguishesEndedLowerBoundAndSoFar`, `testHitLimitIsItsOwnFlagNotAColour`,
-  `testTheOpenWindowStandsAtItsLastReadingAndNamesItself`,
-  `testInPlaceLabelsGoWhereTheModelFindsRoom`)
-- **The weekly chart: one curve per week.** Each overall weekly limit is drawn from the readings
-  it was folded from (`QuotaWindowOutcome.readings`), those inside the period only: a line
-  through them from the first to the last with a light area under it, placed by each reading's
-  own time and value (`QuotaSection.curves`, `QuotaCurve.samples`). Readings inside a flat run
-  are thinned out: the first, the last and both ends of every run of one value are kept, so the
-  line runs flat until the value moved, never ramps across a stretch where nothing changed, and a
-  week carries hundreds of samples, not tens of thousands. The hover rests on the nearest kept
-  reading; a reading inside a flat run is not drawn and the run's ends stand for it. Nothing joins
-  one week to the next, and a curve is never extended past its last reading — not to now and
-  not to the scheduled reset. The week's mark (`QuotaSection.weeklyPoints`, the same point type
-  the strip uses) stands on the first reading at the limit where it hit, else on the last
-  reading, and the curve writes its figure there, `74%`, or `So far · 54%` on the open week; the
-  figure alone, because the ring, the fading of a partly seen week, the diamond and the red
-  dashed boundary at an early ending already say what kind of week it was, and the hover and the
-  detail say it in words. A week that hit the limit runs flat at 100 only across readings
-  recorded there. A week with no reading inside the period but a last reading in it stands as
-  one mark. (`quotaCurve`; tests `testAWeekIsACurveThroughItsOwnReadingsInsidePeriod`,
-  `testTheEndOfEachKindOfWeekIsNamed`, `testRepeatedReadingsAreThinnedToTheEndsOfEachFlatRun`,
-  `testOnlyTheOverallWeeklyIsDrawnAndABareWeekIsOneMark`,
-  `testAShortWindowThatSharesTheWeeklyResetStaysOnTheStrip`)
-- **Date axis.** The model gives each section its ticks (`QuotaSection.ticks`): a labelled tick
-  at each weekly reset of the provider inside the period, from the report's **overall** weekly
-  limits (an early ending at its actual time; twins within the anchor jitter are one tick; a
-  model allowance's weekly resets at its own first use and is not the provider's reset), labelled
-  weekday and date in the report's calendar (`Fri Sep 18`) and drawn as a faint gridline, a 7 pt
-  tick and the label; an unlabelled 3 pt tick at every other local midnight. A provider with no
-  weekly reset in the period is labelled at local Mondays in the same form. A label is centred on its
-  tick and pulled in at either edge to stay on the plot (`QuotaSection.tickLabelCenter`); two
-  labels closer than one label's width (72 pt) as placed keep both marks and print the earlier
-  label only (`QuotaSection.labelledTickIDs(plotWidth:)`). The midnights are cut on the
-  report's injected calendar, the one its local days use, so the axis and the day strip agree on
-  where a day begins. The `0` / `50` / `100` gridline labels come from the model too
-  (`QuotaSection.valueLabels`); the view draws nothing it decided itself. (`quotaTicks`,
-  `quotaValueLabels`; tests `testTicksLabelTheWeeklyResetsAndMarkEveryOtherMidnight`,
-  `testAProviderWithNoWeeklyResetTicksAtMondays`, `testMidnightTicksAreTheDayStripsDayStarts`,
-  `testACrowdedTickKeepsItsMarkAndDropsItsLabel`, `testTheSpacingRuleJudgesLabelsWhereTheEdgePlacesThem`,
-  `testTheValueLabelsComeFromTheModel`)
-- **Segments.** Points join into a line only within a run. A run breaks, and names why, when the
-  previous window ended early (`Reset early`) or was withdrawn (`Withdrawn by the provider`), when
-  the width changed (`Window width changed`), or when windows overlap or the gap between them
-  could hide a whole same-width window (`Gap in observation`). A shorter idle pause does not
-  break a run. Windows with no known width stay one group of separate points, never joined,
-  because nothing shows they abut. One note per section says when earlier widths were recovered
-  or left unknown. (`quotaSegments`, `quotaBreak`; tests `testAGapBreaksTheSegment`,
-  `testShortIdlePauseDoesNotBecomeAMissingHistoryGap`,
-  `testWindowsWithNoRecordedWidthAreGroupedButNeverJoined`,
-  `testRecoveredLegacyWidthsJoinAndCarryOneEvidenceNote`)
-- **Hover, anywhere, at once.** The pointer anywhere over the strip rests on the window nearest on
-  x: that mark is ringed, a faint cursor line stands at it in both of the provider's charts, and
-  the day strip's own card
-  (`DayHoverOverlay`, never the macOS `.help` tooltip) shows the window's weekday, date, span and
-  result (`QuotaPoint.hoverBody`: `**Fri Sep 18, 9:00 am – 2:00 pm**` over `Ended at 87% used`,
-  with `Hit the limit` where it did; the open window's head is `**Last reading Sun Aug 16, 11:00
-  am**`, the instant its ring stands at) with no delay — the day strip's peek timer does not apply.
-  Over the weekly chart the pointer rests on the recorded reading nearest on x, ringed where it
-  was read, and the card names the reading and its week (`**Tue Aug 11, 6:00 am**` over `48% used
-  · week ending Tue Aug 11, 12:00 pm`, with `Reset early` where so). What the pointer rests on is
-  the model's answer to the pointer's fraction of the plot (`quotaHover`); the view
-  positions the overlay. Esc drops the card (see *Keys*). (`HistoryViewModel.quotaHover`; tests
-  `testTheHoverCardNamesTheSpanAndTheResultForEachKindOfWindow`,
-  `testHoverResolvesToTheNearestWindow`, `testAWeeklyHoverRestsOnTheNearestReadingAndSelectsItsWeek`,
-  `HistoryDayHoverTests.testAQuotaHoverShowsItsCardAtOnce`, `testEscDropsAQuotaCardToo`)
-- **Selecting a point** (a click anywhere over the strip selects the window nearest on x, the one
-  the hover rings; a click on the weekly chart selects the week of the nearest reading; or ← / →
-  on either chart, each one keyboard stop) pins a detail under the section it belongs to, never
-  under another provider's: title `<provider> · <span>`
-  (the reset alone when the start is unknown);
-  rows `Width`, `Used`, `Coverage` (`Seen to the reset`, `Seen at the limit`, `Last seen <span>
-  before the reset`, `Partly observed`, `Open now`, with the reading count), `Reset` (with `reset early` or
-  `withdrawn by the provider` where so), and `Local work that day | those days` with the note
-  `Local work is shown for context. It does not prove what moved the window.` A fact with no
-  value is omitted. A block recorded inside the window adds a `Recorded block · <date>, <time>`
-  link to Hard blocks; the block's row there links back (see *Hard blocks*), and arriving on
-  that link pins the window. Before a selection, when the page has a window to select: `Select a
-  window to see how it ended.` (`quotaDetail`,
-  `quotaBlockLink`; tests `testTheDetailCarriesWidthUsedCoverageAndReset`,
-  `testLocalWorkIsLabelledAsContextNotCause`, `testARecordedBlockInsideTheWindowBecomesATypedLink`,
-  `HistoryDayHoverTests.testAClickSelectsTheWindowNearestThePointer`,
-  `testAClickOnTheWeeklyChartSelectsTheWeek`)
-- **The day lens.** A busy day holds three to five short windows inside a few points of the
-  strip's axis, so their marks stack. Under the strip, above the detail, the selected window's
-  **local day** is laid out by reset time on a 0–24 h baseline, titled `Oct 7 · 5 windows`: one
-  mark per short window of that day, the strip's own mark (dot, faded dot, ring, diamond), each
-  standing where it stands on the strip (its reset; the open window at its last reading), with
-  its figure above it in the weekly chart's style — `49%`, `So far 13%` on the open window, the
-  figure alone otherwise, because the shape already says what kind of window it was — and the
-  selected one ringed. The hour axis is a labelled tick every six hours (`12 am`, `6 am`, `12 pm`,
-  `6 pm`, `12 am`) and an unlabelled one every three, each at the day's own clock hour, so on
-  the day the clocks change `6 am` stands five or seven hours after midnight and still reads `6
-  am`. A click anywhere over the lens selects the window nearest on x, as on the strip; a click on
-  the strip's **axis band** opens the day under the pointer on its first window (midnight belongs
-  to the day it starts), or the nearest day that has a lens when that day has no short
-  window. The lens is absent for a window a day wide or wider and for one of unknown width
-  (nothing shows it is not a week); such windows are not counted in a day's lens either. The
-  30-day plot does not change. The local day is cut on the report's injected calendar, the same
-  one the axis midnights use. The model supplies the lens (`QuotaSection.dayLenses`,
-  `QuotaDayLens`: title, marks with x in 0…1 of the day, labels, hour ticks, the day's span
-  across the period, the selected id); the view multiplies by a width. (`quotaDayLenses`,
-  `QuotaSection.dayLens(selecting:)`, `dayLens(atX:)`, `HistoryViewModel.selectQuotaDay`; tests
-  `testTheDayLensLaysOutTheSelectedWindowsLocalDayByResetTime`,
-  `testTheLensWritesTheFigureAloneAndSoFarOnTheOpenWindow`,
-  `testTheLensIsAbsentForAWeekAndForAnUnknownWidth`,
-  `testAClickOnTheAxisBandOpensThatDayOnItsFirstWindow`, `testTheLensHoursFollowTheClockAcrossADSTChange`,
-  `HistoryDayHoverTests.testAClickOnTheAxisBandOpensTheDayOnItsFirstWindow`)
-- **Spoken values** name provider, width, span, outcome, a hit limit and an early ending, as plain
-  text. (`quotaAccessibility`)
+| # | When | Headline | Supporting line |
+|---|---|---|---|
+| 1 | A tool was unavailable in the period | `Claude was unavailable 4 times` (`once`, `twice`) | `Last on Dec 10 · about 4h 5m in total.` (the total only when every length is known), then the other tool's own count: `Codex was unavailable twice.` |
+| 2 | Nothing unavailable, and a limit was reached | `Claude reached its weekly limit twice` | The other tool's own highest-priority hit, of whatever kind (`Codex reached its 5-hour limit once.`), else `Work continued on usage credits.` or `Access stayed open.` |
+| 3 | Nothing reached, a limit window ended | `Claude’s highest weekly reading was 95%` | The runner-up the same way: `Codex’s highest weekly reading was 55%.`; left out when there is none |
+| 4 | No limit window, work exists | `25 active days out of 30` (days on which either tool has work) | `Kvotar has no limit readings for these dates.` only where both tools' limit readings, a tool with no column too, were read and hold no reading of any limit at all (`HistoryLimitFacts.readingsRecorded` false: no account, model or calendar-month reading, an open month's too; a coverage date is no proof either way); otherwise none, and the Limits table says `No completed limit windows to show` |
+| 4b | No limit window, no work | The newest dated change (`Claude’s plan changed Pro → Max on Dec 14`), else `Kvotar couldn’t read its records just now` | — |
+| 5 | Nothing at all | The empty line | — |
 
-### Past limit readings
+- **Level 1 is ranked by unavailable times** (`Closed.stops`), Claude on a tie, never summed
+  across tools. A total length is said only when every closing in the period has a known length.
+- **Which limit level 2 names:** the longest kind any shown tool reached, in the built priority:
+  the account's weekly limit, the provider's monthly window, the calendar month, a model's weekly
+  limit, the 5-hour limit. One tool is named, the one with more reached windows of that kind (Claude
+  on a tie). A model is named by the model the tool reached most often (on a tie by name, then by
+  key, an unnamed one last), as its row names it, with its number where a tool has two models of
+  one name or two with none: `Claude reached its Fable weekly limit once`, `Claude reached its
+  Fable 2 weekly limit once`, `Claude reached its Unnamed model 2 weekly limit once`; a tool's one
+  unnamed model, `Claude reached one of its model limits once`. Level 3 names it the same way. The provider's month is `monthly`, the calendar month
+  `calendar-month`.
+- **The access sentence** speaks of exactly the named tool's counted hits: `Work continued on usage
+  credits.` when the stop record shows credit spending at every one, `Access stayed open.` when it
+  shows access open at every one, and nothing otherwise. It stands only where the other tool reached
+  nothing. An earlier reading that names no reset never makes level 2, even at 100 %.
+- **Level 3 ranks the highest raw reading** of every shown limit window that ended in the period,
+  any limit. Ties go to the latest end, then the built priority, then Claude, then the model key. A
+  limit whose only record is a reading that names no reset leads with its date: `Claude’s highest
+  weekly reading was 93% on Dec 4`. A calendar month hidden behind a provider window never leads,
+  nor one whose cell shows only that the readings could not be read.
+  `No stop recorded` is gone.
+- **Level 4** counts the days of the tools whose work was read; where the other tool's work could not
+  be read the line names the tool: `Claude: 5 active days out of 30`. Where any shown tool's work is
+  only partly covered, the count alone: `81 active days`.
+- **Level 5 is the empty page only:** no tool has a column. The empty line names the period:
+  `No local Claude Code or Codex activity in the last 12 months yet.`
+- **Unavailable is not a full limit.** A limit can be reached while work goes on with usage
+  credits, or for one model only. The stop record tells them apart
+  ([counting](stops-and-plan-check.md#the-stop-record)).
+- **The words are `reached` and `unavailable`,** never `Access closed`, `stop`, `ran out`, `lost`
+  or `locked out`, and never a claim about work time.
 
-The readings a tool kept before Kvotar watched ([stops and plan check](stops-and-plan-check.md#past-limit-readings))
-add to Explore quota for the account History shows (`ToolReport.pastLimits`, built by
-`PastLimitHistory`; `HistoryReportReader.pastLimitHistory`). The weekly limits, Kvotar's own
-windows, the recap, the links and Hard blocks are what they were without them.
-(`Model/HistoryDisplay+Quota.swift`; Core `History/PastLimitHistory.swift`)
+## The Limits table
 
-- **Read together.** The readings and the import's done mark are read in one transaction, so an
-  import committing between two reads never shows the sentence below beside rows it just wrote.
-  (test `PastLimitHistoryTests.testAnImportBetweenReadsShowsNoFalseStart`)
-- **Kvotar's own windows never change.** Only readings from before Kvotar's first record of the
-  account, inside the period, with a reset time and a width, for the account limit, are placed. A
-  reading joins an own window of its width when it falls within 60 s of one of that window's
-  recorded resets and the group stays within 120 s, as the fold joins readings; one that fits two
-  own windows is left out. A reading recorded after its own reset, or with no reset or no width,
-  is not placed. The past resets of a width are grouped first by the fold's own rule, and a group
-  joins or stays out whole, so readings the fold would put in one window are never split. (tests
-  `PastLimitHistoryTests.testJoiningFollowsTheFold`, `testResetsAreGroupedBeforeReadingsJoin`,
-  `testOwnWindowsNeverChange`, `testOnlyPlaceableReadingsMakeWindows`, `testALaterFirstReadingCuts`,
-  `testOnlyTheShownAccount`, `HistoryReportReaderTests.testPastReadingsChangeOnlyPastLimits`)
-- **Past windows.** Codex's readings that join no own window are folded the same way
-  (`QuotaWindowOutcomes.compute`), split by width: a week goes on the weekly chart as a curve of
-  its own, a primary of another width on the strip, sorted with Kvotar's windows by reset and
-  joined into the same runs. A past window's hover, detail and spoken value end with its source,
-  `From Codex's own records`; its detail has `Width`, `Used`, `Coverage` and `Source` only, never
-  a reset row, local work or a block link, and no block ever links to it. A past window that was
-  still open when Kvotar began, with no window of Kvotar's for it, is partly seen: it stands at
-  its last reading, reads `Reached at least N% used`, keeps a limit mark if it reached one, is
-  never on a line and is never `So far` or `Ended at`; on the weekly chart such a week's mark is
-  its last reading, not its first at the limit. A past week's reset is a date tick like Kvotar's.
-  A recap link's week pins the first of Kvotar's own windows in it, never a past one; the reader
-  can still select a past window. (tests `HistoryExperiencePastLimitsTests.testPastWindowsNameTheirSource`,
-  `testAnOpenPastWindowStandsAtItsLastReading`, `testAPastWeekIsACurveAndItsResetATick`,
-  `testAPartlySeenPastWeekIsMarkedAtItsLastReading`,
-  `HistoryExperienceQuotaTests.testLinksUseOwnWindowsOnly`,
-  `HistoryViewModelNavigationTests.testARecapLinkPinsAnOwnWindowNotAPastOne`,
-  `PastLimitHistoryTests.testAnOpenPastWindowIsPartlySeen`)
-- **Earlier readings of an own window.** Readings that join an own window extend its weekly
-  curve to the left; the week's mark and figure are still worked out from Kvotar's readings only.
-  The window's detail gains `Earlier readings` (`12 · From Codex's own records`) and, where an
-  earlier reading was at 100 % or more, a last row `Hit the limit` (`Dec 2, 1:20 pm, before
-  Kvotar began watching · From Codex's own records`). That earlier run-out is also a small red
-  diamond at its own time on the window's chart; its card reads `**Wed Dec 2, 1:20 pm**` over
-  `Hit the limit · From Codex's own records`, and a click on it selects its window. (tests
-  `HistoryExperiencePastLimitsTests.testAnEarlierHitIsItsOwnFact`,
-  `testEarlierReadingsExtendTheWeekButNotItsMark`,
-  `PastLimitHistoryTests.testAnEarlierHitIsItsOwnFact`)
-- **The Claude desktop app's readings are dots.** They carry no reset time, so they are in no
-  window and no week: the highest reading of each clock hour, on each chart, is a small faint dot
-  in the provider's colour at its own time. The pointer rests on a dot like on a window and the
-  card reads `**Fri Sep 18, 2:10 pm**` over `44% used · From the Claude desktop app's records`; a
-  click on a dot selects nothing. VoiceOver hears one line per chart, with that chart's count,
-  `Claude · 40 earlier readings · From the Claude desktop app's records` (`1 earlier reading`). A chart with dots and no window still shows,
-  under its usual title. (tests `PastLimitHistoryTests.testDotsAreTheHighestOfEachHour`,
-  `HistoryExperiencePastLimitsTests.testDotsShowACardAndSelectNothing`,
-  `HistoryViewModelSelectionTests.testADotSelectsNothing`)
-- **Where Claude's limit history starts.** Under the `Claude` title, while the 30 days shown reach
-  back before it: `Claude limit history starts Dec 2, when Kvotar began watching. Claude Code
-  keeps no past limit readings.` It shows only when the desktop app's import is done and found
-  nothing for the account, and Claude Code's token history starts before Kvotar's first record;
-  when the app's file could not be read, there is no sentence. (tests
-  `PastLimitHistoryTests.testTheClaudeStartSentence`,
-  `HistoryExperiencePastLimitsTests.testTheClaudeSentenceStandsUnderItsTitle`)
-- **Each part stands alone.** Imported readings alone are enough to open the window on its pages
-  instead of the whole-report empty state; the recap and Hard blocks keep their own. A section
-  exists when it has a window, a dot or the sentence; its
-  factual sentence and each chart appear only when they have something in them. A percent above
-  100 is drawn at the 100 line and written as read; a huge one is written short (`1e+30%`). (tests
-  `HistoryExperiencePastLimitsTests.testEachSectionStandsAlone`,
-  `testImportedReadingsAloneOpenTheWindow`, `testDrawingStopsAtOneHundred`,
-  `DisplayFormatterTests.testHugePercentsAreWrittenSafely`)
+Under each tool's name, the coverage lines say where its records start inside the period (see
+*Coverage*). One row per limit, in this order; a row is left out when no tool has anything for it.
 
-## Explore usage
+| Row | Each cell says |
+|---|---|
+| `Weekly limit` | Reached, every ending known: `Reached in 2 of 4 weeks`, then `Highest other reading 81%`. Reached, some endings not known: `Reached twice`, then `Highest other reading 81%`. Not reached: `Highest reading 81%`, then small `in 4 weeks`, or with one week `Week ending Dec 17`. None ended: `No weekly window ended in this period` |
+| `Monthly limit` | The same shapes by month (`Reached in 2 of 3 months`, `Month ending Dec 1`, `No monthly window ended in this period`). Beside a provider window, the calendar month adds one small line when it was reached: `Calendar-month limit reached once` |
+| `<Model> weekly limit` | One row per tool and model, the other tool's cell blank. The weekly shapes |
+| `5-hour limit` | `Reached in 3 windows`, then `Last window at 100% ended Dec 10` (the latest reached window's end). None reached: `Highest reading 88%`. No denominator |
+| `Unavailable` | Only when a tool has a closing that starts in the period. `4 times · last Dec 10`, then `About 4h 5m in total`, or `Total duration unknown`. Every other column shown, one of work alone too: `None recorded`; `None recorded since Dec 16` when its record starts inside the period (instants compared); `No access records for these dates` when it has none; the unread line on a failed read |
+| `Changes` | At most two summaries per tool. Plan: `Plan changed Pro → Max on Dec 18`; several: `Plan changed twice · last Max → Pro on Dec 8`. Account: `Account changed on Dec 8`, `Account changed twice · last Dec 8` (never an email or a key). Under the plan summary, outside the cap, the plan counts |
 
-Answers: *how did local usage break down?* Three grains under an underline control, one at a
-time: `By day` (the default), `By week`, `30-day breakdown`.
-(`HistoryDisplay+Experience.swift`: `explorePage`; `HistoryModeViews.swift`: `ExploreModeView`)
+- **A tool with no limit window** reads `No completed limit windows to show` once, in its first
+  free cell (above); with no row at all on the page, the table holds that line alone.
+- **A stop record that could not be read** makes no `Unavailable` row on its own. Where the row is
+  shown, its cell says so; where it is not, the line `Access records couldn’t be read just now`
+  stands under the tool's name.
+- **A monthly cell that shows only a failed read** shows nothing of the calendar month's readings
+  below 100 %; the headline does not rank them and the caution does not count them. A reached
+  calendar month still adds its small line.
+- **One caution line** under the table when any counted window's ending is not known: `Based on
+  recorded readings. Some limits may have been reached between readings.`
+- **Counted once.** A week counts once per limit, however many times the limit was reached in it. A
+  stop with several closings in the period counts once.
+- **Reached means a reading at 100 % inside the window's own dates,** as the fold counts it. A
+  reading taken after its own reset is none. A reading from 99.5 up to 100 reads `99%`.
+- **`weeks`, or `weekly windows`.** In a period that holds a week that ended early the row says
+  `weekly windows` (`Reached in 3 of 6 weekly windows`), because such a period can hold more of
+  them than calendar weeks.
+- **Model rows** are ordered by tool, then name (unnamed last), then key. An unnamed model reads
+  `Unnamed model`, with an ordinal when a tool has two (`Unnamed model 1`, `Unnamed model 2`); a
+  name used twice in one tool takes one too. Keys are never shown.
+- **An earlier reading** that names no reset is a small line in the weekly cell: `Earlier reading:
+  93% on Dec 4`; it counts no week.
+- **What could not be read** reads `Kvotar couldn’t read its records just now` in the cells that
+  rest on it, and nowhere else: the stop record (`Unavailable`, the calendar month and every access
+  word), the readings (`Weekly`, the provider month, `5-hour`), Codex's recorded week ends
+  (`Weekly`), the changes (`Changes` and the plan counts). A row is kept for a part that could not be
+  read.
+- **The plan counts** sort each finished week of the period into one place: wholly on one plan, a
+  week that spanned a change, or a week whose plan is not known. Under the plan summary: for each
+  plan left in the period, oldest first, `3 of the 12 finished weeks were on Pro`; then `1 week
+  spanned the change` (with several plan changes, `1 week spanned a plan change`); then `Plan not
+  known for 2 finished weeks`. With a single finished week: `The 1 finished week was on Pro`.
+- **A week spans a plan change when the plan changed inside it,** also when it came back to the
+  first plan before the week ended. Such a week is counted apart, under neither plan.
+- **Plans are named as the badge names them** (`Pro`, Codex `team` is `Business`), except where two
+  plans named in one tool's cell would read alike (both sides of the newest change and every plan a
+  week is counted on): then the whole cell keeps the provider's words (`Plan changed prolite → pro`).
+- **Leave the page:** early resets, window changes, reconnections and `N more changes`; `partly
+  seen` counts.
 
-- **By day.** A 31-column strip, oldest first, with a dot under a day a quota window was blocked
-  and a diamond on a day the account or its windows changed; ticks on the report's own week
-  starts; a footer `Busiest day <date> · <tokens>` per provider, and the same `<tokens>` figure
-  printed at the top of that provider's lane as its scale, where its tallest bar peaks (one
-  number, formatted once, beside the bar it measures; the footer keeps the date; VoiceOver hears
-  the figure from the footer only). A day with no work for a
-  provider has no bar in that lane, so nothing is drawn there and a selected empty day shows
-  the selection outline alone. The newest day with work is selected first, else today.
-  Hovering a column peeks a card; a click or arrow key selects it.
-  (`experienceDayStrip`; tests in `HistoryExperienceChartTests`, `HistoryDayHoverTests`,
-  `HistoryExperienceExploreTests.testInitialSelectionIsTheNewestDayWithActivity`,
-  `testAnEmptyDayHasNoBarForTheStripToDraw`,
-  `HistoryExperienceChartTests.testEachLaneCarriesItsOwnBusiestDayFigureAsItsScale`)
-- **The selected day** shows, per provider with work: displayed tokens, Est. token value,
-  sessions or threads, model rows (tokens only) and project rows; on `All` with both providers,
-  one combined value. Then the day's blocks, critical observations (`At risk · 3:34 pm` → `8%
-  left`, `—` where no figure was stored) and account changes, merged by time with provider tags
-  on `All`. Status `Partial day` on the sliver, `No activity` on an empty day. Once per detail:
-  `Warnings are shown only when Kvotar recorded them; no warning here does not guarantee
-  headroom.` (`dayDetail`, `observationRow`; tests `testSelectedDayCarriesEveryRecordedFact`,
-  `testEvidenceSentenceAppearsOncePerDayDetail`)
-- **By week.** Per provider: `<provider> total` (tokens · value, sessions or threads), then the
-  five buckets newest first with tokens, value, a bar against that provider's busiest week, and
-  `Partial week` on the clipped one. (`providerTotals`, `providerWeekly`; test
-  `testWeekRowsCarryTokensValueOwnScaleAndPartialNote`)
-- **30-day breakdown.** `Projects`, `Models` (per provider, tokens and value) and `Largest work`
-  (sessions and threads: `<date> · <project>` → tokens · value; the session id is never shown).
-  On `All` the projects and largest-work lists are grouped by provider — Claude rows, then
-  Codex rows — each group on its own scale and keeping at most 3 rows, never sorted into one
-  order across providers (each bar is against its own provider's top row, so a cross-provider
-  order would imply a comparison the bars cannot make); rows carry provider tags only when
-  both providers contribute. No day input exists, so selecting a day cannot change it.
-  (`breakdown`, `allRankedRowLimit`; tests `testBreakdownIsThirtyDayGrainAndNeverCrossesTheDayModels`,
-  `testAllBreakdownGroupsByProviderEachOnItsOwnScaleAndCap`)
+## The Work table
 
-## Hard blocks
+Under each tool's name, whose work it is: `Current account · this Mac`, or `All work on this Mac ·
+account not identified`, only for a tool whose work was read and has work. Rows, in order; a row
+with nothing in any column leaves the table, except `Tokens`:
 
-Answers: *what happened when access stopped?* (`hardBlocksPage`)
+| Row | Each cell says |
+|---|---|
+| `Tokens` | The displayed tokens of the period, large. Under it, the change: `↑ 12% vs the 30 days before`, `↓ 5% …`, or `About the same as the 30 days before` under 1 % |
+| `Est. token value` | `$1,460` in the large figure type, then small `at API rates · not a bill`. Only with a valid price table and priced work; a column whose work no rate priced is blank there, never `$0` |
+| `Active days` | `24 of 30 days`; the count alone (`81 days`) when the period is only partly covered. Then the day squares, then `Busiest Wed Dec 9`. On `12 months` the row spans both columns (below), and the line beside each tool's count reads `Busiest month Oct · busiest week Oct 11 – 17` (below), with a block only for a tool that has work; a year with no work has no `Active days` row |
+| `Top projects by tokens` | Three project rows, name and tokens, grouped as the popover groups them ([local usage](local-usage.md)) |
+| `Top models by tokens` | Two model rows, name and tokens |
+| `Sessions` | Small: `164 sessions` (Codex: `threads`), grouped by thousands (`1,164 sessions`) |
 
-### Hard blocks read the stop record
+- **The day squares.** One square per local day, oldest first, in the tool's colour: an outlined
+  square for a covered day without work, and four filled levels for a day with work, relative to
+  the tool's busiest day of the period (level = ⌊4 × tokens ÷ busiest⌋ + 1, at most 4). Days before
+  the tool's records start, without work, are blank; any recorded day with work is filled. On `7
+  days` and `30 days` they are one row under the count, 8 pt squares. On `12 months` the row spans
+  both tool columns and stacks one labelled grid per tool, 9 pt squares: the tool's name, its count
+  and its busiest month and week above; month names over the columns; `Mon` `Wed` `Fri` at the left; weeks as
+  columns starting on Sunday; a `Less ▢▢▢▢▢ More` key under the last grid. No squares for a column
+  whose work was not read or that has none. Where they cannot fit their column (the 30-day row and
+  the year grid at the 560-pt minimum) the words stand alone.
+- **Hover.** Pointing at a square shows, at once and beside the pointer, the page's own small dark
+  label, `Wed Dec 16 · 182.4M`, or `Wed Dec 16 · no work` for an outlined day, in all three periods,
+  and outlines that square; both go when the pointer leaves. The system tooltip is not used: on the
+  page it never showed. The square under the pointer is worked out from the point alone
+  (`HistorySquareHit`): each square owns its place and the gap after it, and a blank square is no
+  day. The label is drawn over the scroll view, so no row covers it and no edge cuts it: it stands
+  below and right of the pointer, above it where it would cross the bottom of what the window
+  shows, left of it where it would cross the right edge (`HistoryHoverPlacement`). Its text reads
+  4.5 : 1 on its opaque fill. The squares and the label are
+  hidden from VoiceOver: the spoken cell keeps the count and the busiest day (on `12 months`, the
+  busiest month and week).
+- **The busiest month and week** (`12 months`, the maintainer's decision of 22 December 2026). The
+  month is the calendar month with the most tokens in the period; a month the period's edges cut
+  counts what lies inside it. Its short name, with its year only where the period holds that name
+  twice (`Dec 2025`). The week is the year grid's Sunday-to-Saturday column with the most tokens,
+  written as its first and last day inside the period: `Oct 11 – 17`, `Sep 27 – Oct 3`,
+  `Dec 28 – Jan 3` across the year, one day (`Dec 20`) where the column holds one. Ties go to the
+  most recent. Partial history changes nothing in the rule. `7 days` and `30 days` keep
+  `Busiest Wed Dec 16`.
+- **The change line needs a fair comparison.** It is shown only when the period before, of the same
+  length, lies wholly inside the tool's local coverage and belongs to the same account. Otherwise
+  it is left out. It is never shown where either period is partly covered. The period before has as
+  many local days, all of them whole; before `12 months` it is the twelve months before.
+- **No change line while the account is not known.** With no account proven, or in the "account not
+  identified" mode, every session of the tool is read, so the two periods can be two accounts'. The
+  totals are shown all the same.
+- **An active day** is a local calendar day with at least one request that carried tokens. Of two
+  days with equal tokens the more recent is the busiest.
+- **The change figure.** `About the same` when the change is under 1 % before rounding; `↑ over
+  999%` above 999 % before rounding, `↑ 999%` at exactly 999 %; a half rounds away from zero
+  (1,000,000 → 1,145,000 is `↑ 15%`). Each is decided on the two token counts themselves, in exact
+  whole-number arithmetic that holds for any two counts, however large. No line when the range before held no work.
+- **Priced quietly.** The page's reads use the popover's rates and arithmetic, but a model with no
+  row of its own is neither logged nor recorded in `unpriced_models`: the worker reads periods the
+  reader never chose ([estimated value](estimated-value.md#unpriced-models)).
+- **With no price table** there is no value row and the footer has no price date. A table stamp
+  that is not exactly three numbers naming a real day (`2026-02-30`, `2026-extra-12-01`) counts as
+  no table. No `≈` and no fallback note: a value priced partly at a fallback rate is shown as any
+  other.
+- **`Top`, never `favourite`.** The ranking is by tokens on this Mac and says only that.
+- **No total across tools,** for tokens, sessions, models or value. The two tools count tokens
+  differently ([local usage](local-usage.md#counting-tokens)).
+- **Estimated value is never set against a plan's price.** It is what the work would cost at API
+  rates, not what was paid and not a saving ([estimated value](estimated-value.md)).
+- **Under the Work table,** only when squares are drawn: `Brighter squares mean more tokens for that
+  tool.`
+- **Left out:** busiest weekday, largest sessions, single days.
 
-A block comes from one of two sources, read together into one list
-(`HistoryReport.ToolReport.limitBlocks`):
+## Coverage
 
-- **A stop of the stop record.** Kvotar keeps a record of runs of readings, and `StopReader` works
-  out the stops from it ([stops, past readings and the plan check](stops-and-plan-check.md#the-stop-record)).
-  It does not depend on any notification switch, and it holds Spend control stops as well as Over
-  quota ones. History reads the account it shows, by the owner rule its other quota rows follow,
-  and only cuts the stops to the period: a stop is a block in the period when one of its closings
-  starts there, and the block keeps only those closings; a stop that never closed (access went on,
-  paid for by usage credits) is a block where it began. (`SQLiteStore.stopRecordRuns`,
-  `HistoryReportReader.recordedBlocks`, `HistoryReport.LimitBlock.sliced(from:until:)`)
-- **An old notification row.** An `over_quota` row of `notification_events` with no `beside_runs`
-  mark: one written before the record began, or by an older build used later. A row a build with
-  runs writes is never read, so a block is never counted twice
-  ([notifications](notifications.md)). Its reset is recovered from the hourly summaries as before.
-  (`SQLiteStore.limitHits`)
+Limit records and local records reach back different distances, and neither reaches a full year on
+most Macs. The page says so in three places and nowhere else.
 
-**What counts.** Every old row, and every recorded stop with a closing in the slice; a stop that
-continued on usage credits throughout is listed and counted nowhere. The count, the last block's
-date and the blocked days are read off the same list (`countedBlocks`, `limitHitCount`,
-`lastLimitHitAt`, `Day.hitLimit`), so they change source together. Each closing marks the day it
-started; an old row marks its own. Any slice (a day, a recap week) cuts the closings first, then
-counts stops. (tests `HistoryStopRecordTests`)
+- **The `Partial history` mark** under the headline, when the period starts before the local
+  records of any shown tool: `Partial history · records on this Mac start Sep 20, 2026`. With two
+  columns that differ, the tools are named: `Partial history · Claude records on this Mac start Jul
+  2, 2026`, or `Partial history · records on this Mac start Jul 2, 2026 (Claude) and Apr 29, 2026
+  (Codex)`. A start that is not established gives no date: `Partial history` alone. Work that could
+  not be read makes no mark.
+- **The coverage lines under each tool's name in the Limits table,** for every column shown, one of
+  work alone too, each only when its record
+  starts inside the period (after its first instant): `Weekly readings since Sep 13` and `Access
+  records since Dec 16`, each on its own line and tested on its own. A date in a year other than
+  that of the period's last day carries its year (`Access records since Dec 20, 2025`). A source
+  that could not be read gives no line. Weekly readings start at the earliest of Kvotar's own and
+  the tool's earlier readings; the first reading that one of the account's weeks counted, whatever
+  the period, also where that reading was saved without its window's length and only a later one
+  says that it was a week. The Claude app's earlier readings name no reset and still count here.
+- **The footer** (below).
 
-### A block is a window, a clock and what Kvotar saw
+**Where local records start** (ruled 21 December 2026): the local day of the tool's oldest stored
+request among the sessions shown, but no earlier than the day 90 days before Kvotar first watched
+the tool. The date is the same whatever the period.
 
-- **Row:** `<date> · <window> · <time>` → what Kvotar saw, newest first, one row per block at its
-  first closing in the period (ruled 2026-12-15). The window is `5-hour`, `Weekly` or another
-  width's grain, and `Monthly` for the monthly limit, also on a Spend control stop that names it
-  (`blockGrain`). A closing that had begun before Kvotar saw access open reads `already under way
-  at 9:05 am` in place of the time (ruled 2026-12-15). The right side of a recorded stop:
-  - `closed about 2h`: every closing of the row has a known length, summed;
-  - `still closed`: its last closing has not ended;
-  - `length unknown`, in the warn hue: otherwise. Never the reset, never zero;
-  - `limit spent · continued on usage credits`: access never closed. Only in the list and the day
-    detail.
+- **Why the 90 days.** The first sweep reads the session files changed in the last 90 days, and one
+  old request inside such a file can sit months before the next
+  ([local usage](local-usage.md#where-a-tools-local-records-start)).
+- **First watched** is the earliest poll on record of the tool, on any account: the sweep is the
+  tool's, not an account's. Each record counts by a poll's own time, a model's limit readings included. An hour's summary counts by its
+  last poll, because the hour's start can lie on the local day before the first poll.
+- **The accepted cost:** the days just after that date can hold less than what happened (*Known
+  gaps*).
+- **Not established** when no stored request is shown, or nothing says that Kvotar ever watched the
+  tool. A period longer than 30 days is then marked partial for that tool; a shorter one is not.
 
-  An old row keeps `locked out 3h 25m`, the width and the duration dropping out together when
-  unknown, and an unknown lockout reads `—` in the warn hue. The day detail of Explore usage shows
-  the same rows cut to that day, so each closing is on its own day with its own length.
-  (`blockRow`, `blockValue`, `blockClock`, `blockRowWarns`; tests
-  `HistoryExperienceStopRecordTests.testThePlansPictureOfARecord`,
-  `testStillClosedAndSummedClosings`, `testTheDayDetailShowsThatDaysClosings`,
-  `HistoryExperienceHardBlocksTests.testUnknownLockoutRowIsFlaggedWarnAndKeepsTheDash`)
-- **The way back to the window.** Under the row, `Quota window · <span>` opens Explore quota
-  for that provider with the window selected and its detail pinned, under the banner `From
-  hard block · <provider> · <date>, <time>` — the mirror of the quota detail's `Recorded block`
-  link, built beside it. The window is found among the ones Explore quota draws — the strip's
-  windows and the overall weekly limits with a curve; a provider with no main window has no
-  section and its blocks no link — by the block's own facts, never by a string: the window held
-  the block's instant, up to its **actual** end (earlier than the reset where it was reset early
-  or withdrawn; both links use this rule); where the block's reset was recovered, the window's
-  reset is that reset; where the block's width is known, the window's width is that width, so a
-  five-hour block never points at the weekly it shares a reset with; both within the fold's
-  jitter, the block's width being rounded to the minute. A block of unknown width takes the
-  narrowest window holding it. A recorded stop has no recovered reset: its width is the width of
-  the limit it names. A monthly block has no window on that page and no link. A block whose
-  window is not on the page carries no link, and the row stands without one. The banner and the
-  quota detail's `Recorded block · <date>, <time>` link say `already under way at <time>` for a
-  closing Kvotar did not see begin, and the `Recorded block` link names the first closing or old
-  row inside the window, never a stop that continued on usage credits. On `All` the link names the row's own provider. The row carries the
-  link as a typed destination (`RankedRow.link`); the view only follows it.
-  (`blockWindowLink`, `quotaDrawnWindows`, `quotaWindowHolds`, `HistoryDestination.quotaWindow`;
-  tests `testABlockRowLinksToItsQuotaWindow`,
-  `testABlockPicksItsOwnWindowWhereTheWeeklySharesTheReset`,
-  `testABlockWhoseWindowIsNotOnThePageCarriesNoLink`,
-  `testAWithdrawnWindowHoldsNoBlockAfterItsActualEnd`, `testOnlyAWindowThePageDrawsCanBeNamed`,
-  `HistoryExperienceStopRecordTests.testLinksNameAClosingAlreadyUnderWayAndAMonthlyBlockHasNone`)
-- **An old row's reset is derived, never guessed.** The block row stores the instant and a window key; the
-  reset comes from the primary window's last reset in the `history_rollups` hours. Rules
-  (`HistoryReportReader.limitBlock`): candidates come from the fired hour and the hour before,
-  keeping only resets at or after the block, and the earliest wins; if the primary dropped inside
-  the fired hour and the candidate is not inside that hour, the value was overwritten and the
-  reset is unknown; the width (`reset − window key`) must be positive and at least the lockout,
-  else both go unknown; a missing rollup hour keeps the row and drops the duration. The width is
-  rounded to the minute. (tests `testABlockThatOutlivesItsHourReadsTheResetFromThatHour`,
-  `testABlockOnTheDoorstepTakesTheResetFromThePreviousHour`,
-  `testARolledOverHourWithNoCandidateInsideItYieldsNoDuration`,
-  `testAWindowKeyThatContradictsItsResetLosesBothFacts`,
-  `testAMissingRollupHourKeepsTheBlockAndOmitsTheDuration`, `testTheDerivedWidthIsRoundedToTheMinute`)
-- **Conclusion and Known consequence.** `3 recorded blocks · last Aug 17.` (per provider on `All`:
-  `Claude 2 blocks · Codex 1 block · last Aug 17.`), beside `Known consequence`: the total known
-  lockout, with the denominator named — `2 of 3 resets recovered. Longest 3h 25m on Aug 12.`,
-  `All 3 resets recovered. Longest 3h 25m on Aug 12.` (the `Longest` sentence follows whenever
-  more than one block has a known lockout), or `Unknown` with `No reset could be recovered.`
-  With one block: `The reset was recovered.` or `Unknown` with `The reset could not be
-  recovered.` No card without blocks. These are the texts while the period holds only old rows.
-  **Once it holds a recorded stop,** the card sums observed lengths only (ruled 2026-12-15):
-  `closed about 1h 26m` with `Length known for 1 of 3 blocks.`, `Length known for all 3 blocks.`, or with
-  one block `Its length is known.`; then `Longest 2h on Dec 14.` when more than one is known; none
-  known: `Unknown` with `No length is known.`, except while the latest counted block is still
-  closed: `Still closed` with `Its length is not known yet.` (several blocks: `No
-  length is known yet.`; coordinator's wording, 2026-12-16). An old row and a block still closed
-  count as not known, and a lockout is never added to a length. Which kind of time the card uses
-  comes from the whole slice: a stop that continued on usage credits throughout switches it,
-  while the count and the sum leave it out; with nothing counted there is no card.
-  (`blocksConclusion`, `blockConsequence`, `observedConsequence`; tests in
-  `HistoryExperienceHardBlocksTests`, `HistoryExperienceStopRecordTests
-  .testOldRowsCountAsNotKnownOnceTheRecordHasAStop`, `testTheCutoverDecidesTheKindOfTimeFromTheWholeSlice`,
-  `testTheSummaryWhileABlockIsGoingOn`)
-- **Activity by hour.** 24 clock-hour bars of displayed tokens in the report's calendar, one
-  lane per provider, with every **short-window** block drawn as its own mark in a band directly
-  under its provider's bars. Shown only when a block's window is 6 hours wide or less and there
-  is work to draw; only those blocks are drawn, so a weekly block or one of unknown width never
-  lands on it. Reason: a seven-day lockout is not about the hour it began. A recorded stop places
-  each of its closings by the width of the limit it names, and skips a closing already under way
-  (its hour is not when it began) and a stop that continued on usage credits (`blockMarks`). A lane is a provider
-  with bars or marks, so a provider blocked with no local work still has a lane for its dot;
-  with two lanes each is labelled by its provider, as on the day strip. Several blocks in one
-  hour are that many dots. No time on a dot: the hour is the bucket and the incident row carries
-  the time. Under the legend, one cue line: `Bars: local tokens by hour over the last 30 days.
-  Dots: recorded blocks on windows of 6 hours or less.` The caption describes only what is drawn.
-  Its busiest-band clause comes from the blocked provider's **own** bars, never a sum across
-  lanes: with two lanes and one blocked provider it is named (`The one block landed in the
-  afternoon, though Claude works hardest in the evening.`); when the blocked providers' busiest
-  bands disagree the clause is dropped (`Blocks landed across the day.`); when they agree, or
-  the chart has one lane, it reads `when you work hardest`. A provider whose quarters tie for
-  the most work has no busiest band, so the clause is dropped rather than one of them chosen. The hover card's block line names
-  the provider when two lanes draw (`Codex 1 block`). Once a recorded stop is drawn, a mark is one
-  time access closed, and one block may close it more than once, so the chart's words say so and
-  never count blocks: the legend `Access closed`, the cue `Bars: local tokens by hour over the
-  last 30 days. Dots: each time access closed, on windows of 6 hours or less.`, the caption
-  `Access closed once, in the afternoon…`, `Access closed 2 times, all in the morning…` or
-  `Access closed across the day…`, and the hover line `access closed 2 times` (`Claude · access
-  closed once` on two lanes). With only old rows the words above stand.
-  (`experienceHourChart`, `hourCaption`, `hourChartClosingCue`,
-  `hourChartCue`, `shortWindowSeconds`; tests `HistoryExperienceChartTests
-  .testTheChartNeedsAShortWindowBlockAndSomeWorkToDrawIt`,
-  `testOnlyShortWindowBlocksAreDrawnAndTheCueSaysSo`,
-  `testAProviderBlockedWithNoLocalWorkStillGetsALaneForItsDot`,
-  `testTheCaptionNamesTheBlockedProvidersOwnBand`,
-  `testEveryBlockIsItsOwnMarkAndTheCaptionDescribesTheDrawing`,
-  `testTheHourChartAndTheRhythmReadTheReportsCalendar`,
-  `HistoryExperienceStopRecordTests.testTheChartSaysAccessClosedForTheClosingsOfOneBlock`)
-- **Pattern note.** `Most often 2–6 pm` only with 12 or more blocks and more than half of them in
-  one 4-hour band, hours only, never weekdays; below that, `Not enough recorded blocks to call a
-  typical time.` The note says which it is (`PatternNote.state`): a claim is the amber `Possible
-  pattern` card with the coverage note inside it; below the floor the note is an ordinary panel
-  note above the coverage note, no amber and no title, because an amber card over *not enough
-  blocks* read as a warning about nothing. The view switches on the state, never on the text.
-  The note counts the same instants as the chart: each closing not already under way, and each
-  old row. (`claimedRhythm`, `claimedRhythmFloor`, `patternNote`; tests
-  `testPatternClaimStaysBehindTheFloor`,
-  `HistoryExperienceStopRecordTests.testTheHourChartSkipsOnlyClosingsAlreadyUnderWay`)
-- **Coverage note.** `Recorded since <date>, when Kvotar began watching. An unknown length does
-  not mean zero.` The date is the earliest of the watching date, the first run of the stop record
-  and the first block row, so `nothing yet` never stands beside a row. While the first run is
-  inside the period and something is older than it (an old row, or a watching date before the
-  first run's UTC hour: the first hourly summary of a new installation starts at the top of the
-  hour its first poll began, and is the same poll), the middle
-  sentence says what the older part depended on: `Before <first run's date>, blocks were recorded
-  only while Notify me ▸ Over quota was on.`; on `All`, the latest such first run. With no run yet
-  (a build that has not polled since the update), today's sentence stands: `Recorded since <date>,
-  when Kvotar began watching. Blocks are recorded only while Notify me ▸ Over quota is on. An
-  unknown reset means an unknown lockout, not zero.`, and before any watching `Recorded from the
-  day Kvotar starts watching — nothing yet.` replaces its first sentence. (`coverageNote`,
-  `unknownLengthSentence`, `blocksNeedNotificationsSentence`; tests
-  `HistoryExperienceStopRecordTests.testTheCoverageNoteWithAndWithoutOlderWatching`,
-  `testAFirstPollBlockDatesTheCoverageNote`, `testANewInstallationHasNoOlderWatching`,
-  `HistoryExperienceHardBlocksTests.testNoBlockStateReportsHonestlyWithoutAChart`)
+Limit records start on three dates of their own, whatever the period: the first run of the stop
+record, the first of Kvotar's own weekly readings, and the first weekly reading the tool kept
+earlier. Each is the first reading that could count in the row it covers: a 5-hour reading, a
+model's, or a Codex reading with no reset starts no weekly record. An account with only a monthly
+limit has no weekly date.
 
-### Allowance history and the work-per-1% display gate
+An account change inside the period is not designed around. The page shows the live account's
+records (*Whose history it is*); the `Changes` row dates the switch.
 
-`Allowance history` follows the investigation: per provider, a work-per-1% verdict, then the
-recorded account changes. It is context near an event, never a claimed cause.
-(`allowancePanel`; test `testAllowanceHistoryFollowsTheInvestigation`)
+## Footer
 
-- **Change rows** are newest first: `Plan changed · <date>` → `go → plus` (plan names as the
-  provider wrote them, except Codex `team`, which reads `Business`, the badge's rule;
-  `DisplayFormatter.planChangeName`), `Claude account changed` or `Codex account changed` → the
-  arrived account's email and plan (a Claude `team` stays `Team`)
-  joined with ` · ` (`—` when neither is known; the hover line is the lead alone; the name is read
-  from the account's current row, so a later plan change shows there), `Window added`,
-  `Window removed`, `Window changed`, `Reset early` → `weekly window`. A width change and a window
-  added at the same instant fold into one `Windows changed` row (`weekly → 5-hour + weekly`).
-  Identical facts collapse into one row with a count (`Reset early · 3× · <span>`). At most 5
-  rows, then `Earlier changes` → `<n> more · <span>`. Widths only, never a size.
-  (`allowanceChangeRows`, `changeEntries`, `changeParts`; tests
-  `testRepeatedIdenticalChangesCollapseIntoOneCountedRow`,
-  `HistoryExperienceAccountTests.testCodexTeamReadsBusinessInPlanChangedRows`,
-  `CodexAccountChangedCopyTests.testHistoryRowNamesTheAccountArrivedAt`, `testHoverLineIsTheLeadAlone`,
-  `testKeysAreNeverShownAndTheSwitchIsItsOwnEntry`)
-- **The verdict** reads the work-per-1% series from
-  [capacity learning](capacity-learning.md#the-work-per-1-series); the gate on what may be said
-  is this page's (`windowChangeSummary`, `qualifyingCycles`, `correctedRate`):
-  - one slot only, the widest whole-cycle one (ties go to the weekly); Claude's five-hour
-    per-day slot is never used, because its spread is noise;
-  - a cycle qualifies when the window moved 10 points or more and at most 20 % of the rise had
-    no local work behind it;
-  - the rate shown is corrected for that unseen share (dollars per 1 % ÷ (1 − unseen share)),
-    because the raw rate misorders the weeks;
-  - with 3 or more qualifying cycles: `Nothing conclusive yet.` and the row `<Weekly> · <n>
-    cycles since <date>` → `$<low> – $<high> of work per 1%` (or `about $<n> of work per 1%`), whole
-    dollars; below 3: `Not enough history yet — no usable cycle | 1 usable cycle | <n> usable cycles since <date>.`; never watched:
-    `Not enough history yet — Kvotar has not watched a full window.`
-  - never `steady`, never `no sign of change`, never a size. Reason: the smallest change the
-    series could detect is large, so a calm word would be a guarantee it cannot give.
+One note line on the left, one link on the right.
 
-  (tests `HistoryExperienceChartTests.testSummaryStatesTheVerdictWithACorrectedRangeOverQualifyingCyclesOnly`,
-  `testEqualRoundedBoundsReadAsASingleFigure`, `testTooFewQualifyingCyclesCountThemAndShowNoFigure`,
-  `testNeverWatchedSaysSoWithoutADate`)
+- `Est. token value uses API rates checked Dec 1.` once, only when a value row is shown. The date is
+  the price table's own.
+- **`Is your plan right? Plan Check ›`** opens the Plan Check window in its ordinary opening. It is
+  the only link on the page.
 
-## Two near-twins
+Whose work each column shows moved under the tool's name in the Work table.
 
-- **History's *Weekly recap* versus the popover's idle recap.** See *Weekly recap*: a completed
-  Monday–Sunday week here, the last ended five-hour window there.
-- **History's window outcome versus the popover's `Last window ended at N%` line.** Two ideas,
-  two owners. This page owns the fold, `QuotaWindowOutcomes` and its `QuotaWindowOutcome`:
-  width, ending and completion, so a window watched only partly reads `Reached at least N%
-  used`. [explanations](explanations.md) owns the popover's `Last window ended at N%` line, built
-  from `SQLiteStore.previousWindowOutcome`, a separate `WindowOutcome` with the high water and the
-  first 100 % reading only and no coverage check. Both read `quota_series` by anchor with the same
-  ±60 s rule; they can word the same window differently.
+## The look
+
+Dark on every Mac. The window keeps its title bar; everything under it uses these values.
+
+| Part | Value |
+|---|---|
+| Page background | `#020B16`, with a faint blue glow at the top right |
+| Table panel | White at 3 % over the page, 1 px border at `#B8DBEF` 15 %, 10 pt corners |
+| Text | `#FFF6E4`; secondary `#B7CEDA`; notes `#8FA7B6` |
+| Eyebrow and the `Partial history` mark | `#FFC074` |
+| Tool names | Claude `#6FB0EE`, Codex `#5EC4B6`: the dark values of the app's two tool colours (`Theme.claudeAccent`, `Theme.codexAccent`), fixed, not following the system appearance |
+| The Plan Check link | The text colour, never a tool's colour |
+| Type | The system monospaced font for the eyebrow, headline, labels and values; the system font for the title, the supporting line and the switch. Title 17 pt; headline 22 pt semibold; the token and value figures 19 pt semibold; values 13 pt; labels, small and supporting lines 12 pt; the year grid's month and weekday names 10 pt. Native control sizes stay |
+| Width | The content, header included, at most 960 pt wide and centred |
+| Day squares | The tool colour at 60, 73, 86 and 100 % for the four levels, over the panel; an outlined day white at 18 %; the key in the secondary colour. The lowest level keeps 3 : 1 against the panel, also under the glow (Claude 3.7 / 3.3, Codex 3.9 / 3.6) |
+| Contrast (measured) | WCAG ratio on the page, on a panel, and under the glow at its brightest: text 18.4 / 17.5 / 15.2; secondary 12.1 / 11.5 / 10.0; notes 7.9 / 7.5 / 6.5; eyebrow 12.3 / 11.7 / 10.2; Claude 8.6 / 8.2 / 7.1; Codex 9.5 / 9.0 / 7.8. Every pair passes 4.5 : 1 (`HistoryPageThemeTests`) |
+
+Nothing on the page carries meaning by colour alone: a square's brightness repeats what the count,
+the busiest day (month and week) and its hover label say. The squares are the only picture.
+
+## What went away
+
+These left the app with step E:
+
+- The four modes: Weekly recap, Explore quota, Explore usage and Hard blocks, with their charts,
+  hover cards, day lens, hour chart, pattern note, allowance history and the work-per-1% line.
+- Typed destinations into History and the scope banner. Every door opens the plain page.
+- The popover's `N more projects ›` jump on `Today`. It expands the list in place, as in every other
+  period ([popover](popover.md#links-to-history)).
+- The provider control (`All | Claude | Codex`) and the keys for charts.
+- Blocks read from old notification rows. The page reads the stop record only. A block from
+  before the stop record existed no longer shows; those rows are deleted after 90 days in any case.
+
+Accepted losses, with no replacement: the window-by-window view of 5-hour windows, the weekly
+climb curve, warnings by day, the hour-of-day pattern, the full change log, the work-per-1%
+verdict, the largest sessions, and a single day in detail.
+
+What stayed: the window's lifecycle, the account rule, the one pricing path, the window fold (the
+forecast's shadow tables read it too) and the work-per-1% series itself
+([capacity learning](capacity-learning.md)), which only loses its line in History.
+
+The popover's footer label became `History ›`, which settled the open label ruling on the
+[popover](popover.md) page.
 
 ## Rejected alternatives
 
-- **A period picker** (45, 60, 90 days or All). Token history reaches far back, poll-side records
-  start at install and notification rows are deleted at 90 days, so a longer period would put two
-  different reaches under one header. Revisit only for a need that longer token history alone
-  meets.
-- **A Summary dashboard as the default mode.** Its best conclusions sat below raw rows; the
-  recap answers one question instead.
-- **Current-week content, recap notifications, plan-right-sizing or provider-shrink claims** from
-  utilization outcomes. (Plan-right-sizing was reopened on 2026-12-04 for the separate *Plan check* window
-  only, inside the limits on [stops, past readings and the plan check](stops-and-plan-check.md#the-plan-check);
-  the recap and the other modes still make no such claim.)
-- **Quota outcomes as a grain of Explore usage**, a row ledger as the main quota view, side-by-side
-  provider charts, hover-only evidence, a line through missing history or across a width change,
-  invented idle windows, or the current window in completed statistics.
-- **`at least N%` on the recap's weekly lines.** The asterisk carries the same honesty more
-  plainly. Explore quota keeps `Reached at least`.
-- **A combined token total, a full dashboard on the recap, and the five-hour window count in the
-  recap** (it lives in Explore quota).
-- **A block tally** (`Hit the limit 3×`). Blocks differ by minutes or hours of lockout; each gets a
-  row.
-- **Averaging a few blocks into a claimed rhythm, or a weekday axis.** Plot each block; claim only
-  above the floor.
-- **Output tokens or Est. token value for the hour bars.** A second definition of "work" on a page
-  where every bar is displayed tokens.
-- **Blocked days against your own median.** It reads as causation and is wrong about a six-minute
-  block.
-- **Standalone *What changed?* and *When do I work?* blocks.** The first is empty on most
-  accounts and separates a change from what it explains; the second is a question nobody asked.
-- **Deleting the flapping plan-change rows.** They are a true record of disagreeing sources; the
-  read collapses them instead.
-- **`steady` for the work-per-1% verdict, a bigger work-per-1% panel, or a separate evidence
-  window.** The series measures; the display stays a short verdict.
+- **A page about work only,** with a single link for limits. A quota app's history that says
+  nothing about quota misses its point.
+- **Illustrated story cards, one at a time.** Pleasant, but they inform without answering the
+  question above, and need stepping through.
+- **A tool picker in place of two columns,** and **calendar periods with stepping back.** More
+  controls than a rarely opened page should need.
+- **A limits card fixed to "Plan Check's period".** The plan check has no single period: eight
+  weeks for the assessment, four for recurrence, thirty days for stops.
+- **Weekly bars.** Plan Check already draws the weeks with their dates. (Day squares were rejected
+  with them at first and taken back on 22 December 2026: see Decided 16.)
+- **A light version following the system appearance.** Tried in the prototype; the page read as a
+  plain report.
+- **A copy or send button.** See Decided 9.
 
 ## Known gaps
 
 | Gap | Today | Proposed fix |
 |---|---|---|
-| Mixed activity on `All` | With Claude work and a Codex block from another device but no Codex tokens, the day strip's model carries the Codex mark and the view draws only the Claude lane; the block's row carries no provider tag either. Older than the stop record. The one-active-provider tag rule (Shared rules) conflicts with naming these events | Check that rule first; then draw a lane, or tag the row, for a provider that has only marks |
-| An old weekly row may show the wrong reset (until verified) | Old notification rows only (a recorded stop shows no reset). `limitBlock` reads `primaryResetsAtLast` only, and the row's window key is built from the primary window, so a block driven by a spent weekly probably shows the five-hour reset as its lockout end. Unverified | Build a fixture of a block driven by a spent weekly; if confirmed, take the reset of the limit that caused the block |
-| Stale "Summary · All" comments | `HistoryWindowController.show`, the History block in `AppDelegate`, `AppViewModel.onOpenHistory` and the `HistoryViewModelSelectionTests` header still say an ordinary open lands on Summary · All; it lands on Weekly recap. `HistoryExperience.AllowancePanel` still names a Summary title | Fix with the next change to each file |
-| Dead `HistoryDisplay` helpers | `footer` (the old `evidence from <date>` footer), `changeFootnote` with `providerCutSentence`, `projectRows` and the private `work` have no caller; `ToolReport.evidenceFrom` is read only by the dead `footer`, tests and previews | Delete the helpers; then keep or drop `evidenceFrom` |
-| The window's lifecycle has no test | `HistoryWindowController` (one window, close hides, reload on open and focus, frame autosave) is App-level and checked by hand | Add an App-level test that shows, closes and shows again and asserts one window and a reload each time |
-| No ⌘W in the History window | The app window wires ⌘W and ⌘Q by hand because an accessory app has no app menu (`QuotaWindowController.installKeyMonitor`); the History controller wires nothing. Whether ⌘W closes History is untested | Check by hand; if it does nothing, add the same scoped key monitor |
-| The quota point and detail copy format in the system zone | The report's local days, Explore quota's date axis and hover card, the hour chart and the pattern band use the injected calendar; `Fmt.monthDay` and `Fmt.clock` still format in the system zone | Pass the injected calendar through |
-| "Last 30 days" wording oversells the poll-side half | The popover link reads `History · last 30 days` and the menu-item comment says "the last 30 days of the local corpus"; quota windows, blocks and changes start at the watching date | The label is [popover](popover.md)'s to decide; fix the comment with the next change to `MenuBarController` |
-| Live diagnostics can read the live database | With `KVOTAR_LIVE=1`, several env-gated tests reach the real database file. `HistoryExperienceLiveDiagnostics` falls back to `SQLiteStore.defaultPath()` when `KVOTAR_LIVE_DB` is unset (`HistoryExperienceLiveDiagnostics.swift:18`) and opens it writable with migrations on, though its type comment says read-only. `ExplanationLiveDiagnostics` falls back the same way (`ExplanationLiveDiagnostics.swift:145`), then copies the file before opening it. Core `LiveDiagnostics` opens `SQLiteStore.defaultPath()` directly in four tests (`LiveDiagnostics.swift:31`, `:52`, `:129`, `:160`) and falls back to it in two more (`:201`, `:254`); only `testLiveQuotaWindowOutcomes` demands a copy (`:313`). `HistoryExperienceSnapshots` opens whatever `KVOTAR_LIVE_DB` names writable | Require an explicit database copy in every live test: skip unless `KVOTAR_LIVE_DB` is set and is not the live path, and open it with `readOnly: true, runMigrations: false` (`SQLiteStore.openReadOnly`) |
-| `HistoryDestination.focus == .projects` is carried but never read | The projects hand-off sets `focus: .projects`; nothing reads it (the `.quotaWindow` focus is read). The day's project rows show because the day is selected | Read it (scroll to the project rows) or drop the case |
-| Only the live account's history is shown | A remembered account's history is kept and shown nowhere; the switch row is the only trace of it | Proposals, each its own decision: an account picker in History; a "last seen" line for an inactive account ([product scope](product-scope.md#known-gaps)) |
-| A comment names a release stage | `HistoryViewModel`'s selection comment ties "nothing persisted" to a release stage | Drop the stage from the comment |
+| Early days can be thin | A tool may have deleted older session files before Kvotar's first sweep, and a long-lived file can hold one early request, so the days just after the local records start can show less work than there was, and a change against them can be too large | None; accepted with the rule |
+| An hour of old polls that is all there is | Where the first polls of an old install left nothing but an hour's summary, the first poll is taken at that hour's last one. In a time zone off the whole hour the records can then start a day late | None; late is the safe side |
+| A year of limits | Kvotar's own limit readings and its access records start when it began watching the account; only weekly readings a tool kept reach further back. `12 months` will be partial for a long time | None; the coverage lines say so |
+| Plan Check's link target | The link opens the window's ordinary opening, not the tool or week a line was about | None planned; the plan check allows a deep link only for an exact account, limit and dates |
+| Limits already on record | The rules are checked on made-up readings only. The records Kvotar has saved on real Macs, from older versions too, have not been compared with what these rules make of them | Check them before the page ships |
+| A window given back at the report time | Codex takes a week away, replaces it, and gives the old one back at the exact second of the report. The report may then lose the old week's reading at 100 % | None scheduled |
+| A calendar month that resets seconds after midnight | It is counted from midnight, so a reading in those seconds is lost and the month can count a few seconds early | None scheduled |
+| Two zeros on a moved reset | When Codex moves a running window's reset later by exactly the time between two readings at 0 %, both are taken for a window that has not started and left out | None scheduled |
+| A running week ended by a stored one that never started | Where Kvotar stored weekly windows from a stretch that had not started, a week that was still running can be shown as ended at the first of those readings | None scheduled |
+| An old reading that fits no known limit | A reading saved without its window's length, whose reset is too far ahead for the length worked out, is left out even at 100 %: its limit cannot be named | None scheduled |
+| The plan in an account's first hour | When the very first hour Kvotar watched an account holds both its first 100 % and a plan change, the plan at that hit is shown as not known once the hour's readings are cleaned up. Where an earlier reading from just before that hour names another plan, the hit can show that earlier plan | None scheduled |
+| Speed | Measured again in the look round, a cold read and a warm switch. The account's whole record of limits is read for every period. A release build reading both tools from a realistic made-up year (per tool 122,640 polls, 200,020 requests, 2,007 sessions) took, median of five: `7 days` 0.50 s before the step-D read changes and 0.42 s after, `30 days` 0.58 and 0.48 s, `12 months` 1.59 and 1.02 s. What is left at `7 days` and `30 days` is the limits read, about 0.2 s per tool. A stress year with a reading run for every poll took 3.5, 4.4 and 14.0 s before, and was not timed again. It grows with the record (`HistoryPageSpeedTests`, opt-in) | Bound the deadline matching of the window building to the windows that can end near each reading |
+| A monthly limit with no month in the period | An account whose only limit is monthly and whose last month ended before the period shows no `Monthly limit` row, so nothing on the page says it has one | None scheduled |
+| A report in the same second as a pick | A Codex report committed in the same second as the worker picks a page's period can be missing from that page, which is then marked fresh. The next write corrects it | None scheduled |
+| One local write counted twice | A turn that brings tokens and a change the popover reports can be counted as two writes, so one page is read once more than needed | Count the commit notice for tokens, and signal apart only for other History evidence |
+| A first read that keeps failing | With no page held yet (a cold open, or after an account switch), a `30 days` read that keeps giving nothing while writes keep arriving can keep `7 days` and `12 months` from being read. The turn rule above holds once a page is held | Rotate failed first attempts too |
+| The shown page's place at the next midnight | After a refresh in which the shown page went last, the worker can go idle still marking that refresh done; at the next midnight `30 days` is then read before the shown page, which keeps yesterday's dates until its turn | Clear the mark when the queue drains |
+| An open month read in its first seconds | A Codex monthly reading taken seconds after midnight on the first, with a reset seconds later, rounds to the month's start and is dropped; with no other reading the page can say `Kvotar has no limit readings for these dates.` | Check the monthly readings of the runs before grouping them by the rounded reset |
+| Only the live account's history is shown | A remembered account's history is kept and shown nowhere; the `Changes` row is the only trace of it | Proposals, each its own decision: an account picker in History; a "last seen" line for an inactive account ([product scope](product-scope.md#known-gaps)) |
+| No ⌘W in the History window | The status window wires ⌘W and ⌘Q by hand because an accessory app has no app menu (`QuotaWindowController.installKeyMonitor`); the History controller wires nothing. Whether ⌘W closes History is untested | Check by hand; if it does nothing, add the same scoped key monitor |
+| Live diagnostics can read the live database | With `KVOTAR_LIVE=1`, Core `LiveDiagnostics` opens `SQLiteStore.defaultPath()` in several tests, and `ExplanationLiveDiagnostics` falls back to it before copying the file | Require an explicit database copy in every live test, opened read-only without migrations (`SQLiteStore.openReadOnly`) |
+
+## How it was built
+
+No issue: this was the maintainer's own work, and this page was the agreement. One branch
+(`history-v2`), one step per session, one pull request to the main branch, so the main branch never
+held half of the window. No step added a network request, a migration or a command.
+
+| Step | Delivered |
+|---|---|
+| **A** | Core: the limit facts for a date range, per tool (`HistoryLimitFacts`) |
+| **B** | Core: the work facts for a date range, and where the tool's local records start (`HistoryWorkFacts`) |
+| **C** | The display model: the period, the headline rule, both tables, the coverage lines, the footer and every string (`HistoryPage`, `HistoryDisplay.page`) |
+| **D** | The window: the one page, the period switch, the dark look and the day squares; `N more projects` expanding in place on `Today`; the footer `History ›` |
+| **E** | Removal of the four modes and the reads only they used, and this page in place of the old one |
+
+### Step A — limit facts for a date range
+
+- **Built.** `HistoryLimitFacts`, read by `HistoryReportReader.limitFacts` from
+  `SQLiteStore.readHistoryEvidence`; the windows are worked out in `HistoryLimitWindows.swift`.
+- Reuses `StopReader`, the window fold, the plan check's Codex window ends and its months. It adds no
+  second way to count a stop, a week or a window.
+- The range is passed in. Nothing in the result depends on the plan check's 30-day, four-week or
+  eight-week rules.
+
+### Step B — work facts for a date range
+
+- **Built.** `HistoryWorkFacts`, one per tool, read by `HistoryReportReader.workFacts` from
+  `SQLiteStore.readHistoryWork`.
+- **The popover's own report.** The cells are folded as every period of the
+  [Usage breakdown](usage-breakdown.md#by-project) is (`DailyLocalReportReader.fold`), so the
+  popover and History agree on a project's tokens for the same dates. History reads them, the
+  sessions and the day totals in one grouped pass over the period's requests
+  (`SQLiteStore.historyCells`), then one sum of the range before; the popover's `dailyLocalRead` is
+  unchanged. The earlier read, `dailyLocalRead` once for the period and a token sum per day
+  (`readHistoryWorkByDays`), is kept as the test reference. `HistoryWorkOnePassTests` compares
+  the two for Claude across every period, four owner cases and two time zones, down to the priced
+  facts. For Codex, and for Claude with one-hour cache writes, it compares the read itself (rows,
+  sessions, dates and sums) across the three periods and two zones with no account known, not the
+  priced facts. It also counts the queries where they run: one grouped pass per period, never one
+  per day.
+- **One moment.** The owner, where the records start, the period, its days and the range before are
+  read in one database transaction. A sweep that stores old requests meanwhile cannot make one day
+  larger than the period.
+- **Whose work:** the sessions of *Whose history it is*
+  ([local usage](local-usage.md#sessions-by-account)).
+- The active days are given with their tokens, per tool. The days on which either tool worked, for
+  the headline, are step C's to count.
+- A tool with no work in the period has no row data and keeps the date its records start. A failed
+  read is `isUnread`, never "none".
+
+### Step C — the display model
+
+- **Built.** `HistoryPage`, with `HistoryPeriod`, built by `HistoryDisplay.page` in
+  `HistoryDisplay+Page.swift`, `+PageLimits` and `+PageWork`. One summary per tool decides what each
+  source holds or that it was not read; the headline, the rows and the coverage lines read only it.
+  Lines carry a role (value, detail, small, the token figure, a ranked name and value) for the view
+  to style. Dates are written in the injected calendar's zone. A model limit is named by its newest
+  name over the account's whole record, whatever the period. `HistoryWorkFacts.ownerKnown` says
+  whose work the line under each tool's Work heading speaks of (`Current account · this Mac`). Tests: `HistoryPage*Tests`, which also sweep every string of
+  every page they build. The size check spares, by role and place, only the Work table's token and
+  value figures, the values of its ranked lines and the squares' hover labels, chosen by where each
+  stands and never by its text; it checks every other string, the Work table's labels, names and
+  detail lines included, and a string outside the Work table that reads like one of its figures. The sweep also refuses the words
+  the look round took off the page: `Access closed`, `stop`, `ran out`, `partly seen`, `fallback`,
+  `peaked` and `≈`.
+- Every string comes typed from the model; the view computes nothing.
+
+### Step D — the window
+
+- **Built.** `HistoryPageView` prints the page in `HistoryPageTheme`'s fixed look;
+  `HistoryPageViewModel` holds the three pages, the period asked for and the one worker;
+  `HistoryWindowController` hosts them in a dark window and gathers writes into one refresh.
+  `PollCoordinator.historyPage(pick:)` reads both tools under one `now` and the current calendar,
+  behind the same owner-pass wait and account checks as before, through
+  `HistoryReportReader.pageFacts`; `onHistoryRecordsChanged` and `onHistoryDayMayHaveChanged`
+  tell the window of writes and turns of the clock (`HistoryWindowController.listen(to:)` wires
+  them for the app and its tests). The attribution engine reports every committed flush
+  (`AttributionEngine.setStoredObserver`), and an accepted Codex report that changed stop evidence
+  raises the same notice.
+- The view is new; the controller and the account-change rule are kept.
+- Proof: `HistoryPageSnapshots` draws every case at 860 × 640, at full height at 860 and 560 pt
+  wide, and the longest at 560 × 420, plus the switch mid-read and the first read;
+  `HistoryPageSquaresTests` pins the squares, the year grid and where they fit; with
+  `KVOTAR_SNAPSHOT_DIR` set it writes the pictures. `HistoryPageThemeTests` pins the look and its
+  contrast; `HistoryPageViewModelTests`, `HistoryWindowControllerTests`, `HistoryPageFactsTests`
+  and the coordinator's History page tests pin the loads, closing, both ways in and the minimum
+  size; the coordinator's tests drive real writes with the window open (a watcher's ordinary turn,
+  a Codex report between polls), the real owner-pass wait with the controller's own timer, and an
+  account switch paused mid-publish. `HistoryPageTruthTests` pins the lines code review 4 found
+  false. Every fixture the pictures draw is checked for facts no read gives (a full reading without
+  its hit, projects over the total). `PopoverFooterRenderTests` reads the drawn footer: the word
+  once and one chevron.
+
+### Step E — removal and the page swap
+
+- **Built.** The old modes' views, display models, destinations, previews and fixtures left the
+  app, with the old 30-day report (`HistoryReport.ToolReport`, `HistoryReportReader.report`) and
+  the store reads only it used. `HistoryReport` keeps what the page and Plan Check share, the
+  recorded stop (`LimitBlock`) and `AccountChange`, and `periodDays`, which no screen reads: the
+  page's periods are `HistoryPeriod`'s and Plan Check's is `PlanCheckRules.periodDays`; only tests
+  and the opt-in live diagnostics read it. The window fold and the work-per-1% series stayed. This page replaced the old one.
 
 ## Code and tests
 
 App: `App/HistoryWindowController.swift`; `App/AppDelegate.swift` (the History wiring);
-`App/MenuBarController.swift` (`onOpenHistory`); `App/PollCoordinator.swift` (`historyReport`);
-`App/QuotaSurfacePresenter.swift` (`closeActiveSurface`).
+`App/MenuBarController.swift` (`onOpenHistory`); `App/PollCoordinator.swift` (`historyPage`).
 
-Core, under `Packages/KvotarCore/Sources/KvotarCore/`: `History/HistoryReport.swift`
-(`HistoryReport`, `WeeklyLimitOutcome`), `History/HistoryReportReader.swift`,
-`History/QuotaWindowOutcomes.swift`, `Storage/SQLiteStore+History.swift`; also read:
-`SQLiteStore+QuotaSeries.swift` (`quotaSeriesRange`, `quotaSeriesSecondaryRange`),
-`SQLiteStore+ModelLimitSeries.swift`, `SQLiteStore+StateTransitions.swift`
-(`criticalStateEntries`), `SQLiteStore+Discontinuities.swift`, `SQLiteStore+Retention.swift`
-(`historyRollups`), `State/PlanChangeStability.swift`, `Attribution/AttributionEngine.swift`
-(`historyReport`). The series and project grouping files in `History/` belong to
+Core, under `Packages/KvotarCore/Sources/KvotarCore/`: `History/HistoryLimitFacts.swift`,
+`History/HistoryLimitWindows.swift`, `History/HistoryWorkFacts.swift`,
+`History/HistoryReportReader.swift` (`limitFacts`, `workFacts`, `pageFacts`, `recordedBlocks`,
+`accountChanges`), `History/HistoryReport.swift`, `History/QuotaWindowOutcomes.swift`;
+`Storage/SQLiteStore+HistoryEvidence.swift`, `+HistoryWork.swift`, `+HistoryOwner.swift`,
+`+History.swift`; `State/PlanChangeStability.swift`; `Attribution/AttributionEngine.swift`
+(`historyPageFacts`). The series and project grouping files in `History/` belong to
 [capacity learning](capacity-learning.md) and [local usage](local-usage.md).
 
-UI, under `Packages/KvotarUI/Sources/KvotarUI/`: `Model/HistoryExperience.swift`,
-`Model/HistoryDisplay.swift`, `Model/HistoryDisplay+Experience.swift`,
-`Model/HistoryDisplay+Recap.swift`, `Model/HistoryDisplay+Quota.swift`, `Model/HistoryWeeks.swift`,
-`Model/HistoryDestination.swift`, `ViewModel/HistoryViewModel.swift`, `Views/History/`
-(`HistoryView`, `HistoryModeViews`, `HistoryQuotaChart`, `HistoryComponents`, `HistoryTheme`),
-`Previews/HistoryPreviews.swift`.
+UI, under `Packages/KvotarUI/Sources/KvotarUI/`: `Model/HistoryPage.swift`,
+`Model/HistoryDisplay.swift` (the change fold the popover's window facts read),
+`Model/HistoryDisplay+Page.swift`, `+PageLimits.swift`, `+PageWork.swift`, `+StopRows.swift` (the
+stop rows Plan Check prints), `ViewModel/HistoryPageViewModel.swift`,
+`Views/History/HistoryPageView.swift`, `Views/History/HistoryPageTheme.swift`,
+`Views/History/HistorySquaresHover.swift`.
 
-Tests. Core (`Packages/KvotarCore/Tests/KvotarCoreTests/`): `HistoryReportReaderTests`,
-`HistoryReportWeeklyLimitsTests`, `HistoryReportReaderAccountTests`, `QuotaWindowOutcomesTests`,
-`PlanChangeStabilityTests`,
-`NotificationGroupTests.testOverQuotaDisabledDropsOverQuota`. UI
-(`Packages/KvotarUI/Tests/KvotarUITests/`): `HistoryExperienceContractTests`,
-`HistoryExperienceRecapTests`, `HistoryExperienceQuotaTests`, `HistoryExperienceExploreTests`,
-`HistoryExperienceHardBlocksTests`, `HistoryExperienceAllowanceTests`,
-`HistoryExperienceChartTests`, `HistoryExperienceAccountTests`, `CodexAccountChangedCopyTests`,
-`ClaudeAccountChangedCopyTests`,
-`HistoryViewModelReloadAfterChangeTests`, `HistoryDayHoverTests`, `HistoryWeeksTests`,
-`HistoryViewModelDestinationTests`, `HistoryViewModelNavigationTests`,
-`HistoryViewModelSelectionTests`, fixtures in `HistoryExperienceFixtures`. App:
-`QuotaSurfacePresenterTests.testCloseActiveSurfaceClosesWhicheverIsUp`.
+Tests. Core: `HistoryLimitFactsTests`, `HistoryLimitWindowsTests`, `HistoryWorkFactsTests`,
+`HistoryWorkOnePassTests`, `HistoryPageFactsTests`, `HistoryReportReaderTests`,
+`HistoryReportReaderAccountTests`, `HistoryStopRecordTests`, `QuotaWindowOutcomesTests`,
+`PlanChangeStabilityTests`, and `HistoryPageSpeedTests` (opt-in). UI: `HistoryPage*Tests`,
+`HistoryPageSnapshots` (writes the pictures when `KVOTAR_SNAPSHOT_DIR` is set),
+`HistoryStopRowsTests`, `PlanCheckSurfacesAgreeTests`, `PopoverFooterRenderTests`. App:
+`HistoryWindowControllerTests` and the coordinator's History page tests.
 
-Two env-gated harnesses are the only way to see the window without clicking; both skip by default
-and are on the expected-skips list. `HistoryExperienceSnapshots` writes PNGs of every mode when
-`KVOTAR_SNAPSHOT_DIR` is set; `HistoryExperienceLiveDiagnostics` prints every payload when
-`KVOTAR_LIVE=1`. **Always set `KVOTAR_LIVE_DB` to a copy of the database** when running either
-one, and only when the person you work for asks ([AGENTS.md](../../AGENTS.md)). Reason: with
-`KVOTAR_LIVE=1` and no `KVOTAR_LIVE_DB`, the diagnostics harness falls back to the live file
-(`SQLiteStore.defaultPath()`), and both harnesses open the database writable with migrations on
-(`SQLiteStore(path:)` defaults), despite the diagnostics' "read-only" comment. Other live
-tests share the fallback (see Known gaps).
+## Acceptance cases
 
-## Claude app account reconnection
+Each is a synthetic fixture and the page it must give. `30 days` unless said.
 
-An explicit reconnection to a different verified Claude app account/organization adds an
-`account_rebound` fact to the existing account-change markers and recap: “Claude account changed”.
-Its detail is “Connected again to the Claude app”. No binding identity is printed or stored in
-that event; its `new_value` is the arrived account's key, the digest a switch row holds. When the
-switch to that account follows, the two are one row, the switch's (*Account changes* above).
-Claude's series are kept per account like Codex's (*One account per tool* above). A stopped
-source produces no new quota readings before reconnection. Tests:
-`ClaudeAppDisplayTests.testHistoricalSourceAndChangedAccountFact`, `ClaudeAppSourceTests`, and
-`HistoryReportReaderAccountTests.testClaudeReconnectFoldsIntoTheSwitchToItsAccountWhateverTheTime`.
+| Case | Headline | Must also show |
+|---|---|---|
+| Claude unavailable 4 times with known lengths; Codex watched, none | `Claude was unavailable 4 times` | `Last on <date> · about <total> in total.`; Codex's `Unavailable` cell `None recorded` |
+| Claude unavailable twice, one still under way | `Claude was unavailable twice` | No total in the lead; the cell says `Total duration unknown` |
+| Weekly limit reached twice, work went on with credits both times, nothing unavailable | `Claude reached its weekly limit twice` | `Work continued on usage credits.`; no `Unavailable` row |
+| Both tools watched, nothing reached | `Claude’s highest weekly reading was 81%` | `Codex’s highest weekly reading was 55%.` |
+| Fresh install today, 30 days of local work, no limit records | `<n> active days out of 30` | `Kvotar has no limit readings for these dates.`; the Limits table says `No completed limit windows to show` |
+| First day: work today and a weekly reading today, no window ended | `1 active day` | No supporting line; the Limits table says `No completed limit windows to show` |
+| Claude unavailable; Codex has work only, its access record starting Dec 16 | `Claude was unavailable …` | Codex's `Unavailable` cell `None recorded since Dec 16`; `Access records since Dec 16` under its name; its `No completed limit windows to show` |
+| `12 months`, limits and no work for either tool | By levels 1–3 | `No local work`; no `Active days` row, no squares |
+| `12 months` on a Mac watched for three months | By levels 1–3 over the covered dates | `Partial history · …`; `Weekly readings since <date>`; no change line; `Active days` without a denominator; blank squares before the records |
+| Only Claude installed | Any | One column; no Codex name anywhere |
+| Codex unavailable, no local work | Any | Codex column in both tables; `No local work` |
+| A plan change inside the period | Any | `Changes` dates it and says how many of the finished weeks were on the earlier plan, and apart from them how many spanned the change |
+| The same fixture at `7 days`, `30 days`, `12 months` | — | The week ending on one date shows one figure in all three |

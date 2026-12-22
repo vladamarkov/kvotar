@@ -238,11 +238,22 @@ extension SQLiteStore {
             SELECT MAX(id) FROM reading_runs
             WHERE tool = ? AND account_key = ? AND id < ? AND blocked = 0
             """, arguments: [tool.rawValue, account, first]) ?? 0
-        return try Row.fetchAll(db, sql: """
+        return try decodedRuns(Row.fetchCursor(db, sql: """
             SELECT * FROM reading_runs WHERE tool = ? AND account_key = ? AND id >= ?
             ORDER BY id
-            """, arguments: [tool.rawValue, account, anchor])
-            .compactMap(ReadingRun.init(row:))
+            """, arguments: [tool.rawValue, account, anchor]))
+    }
+
+    /// The runs of `rows` in their order, decoded one row at a time as the cursor steps: a year
+    /// of runs is never held twice, as rows and as runs. Rows that cannot be decoded are skipped.
+    /// Each row is copied before it is decoded: a cursor's own row converts a value of the wrong
+    /// type silently, where a copied one refuses it, and a damaged row must be refused.
+    static func decodedRuns(_ rows: RowCursor) throws -> [ReadingRun] {
+        var runs: [ReadingRun] = []
+        while let row = try rows.next() {
+            if let run = ReadingRun(row: row.copy()) { runs.append(run) }
+        }
+        return runs
     }
 
     /// When the stop record begins: the time of the first run (by id) that can be decoded, of
@@ -293,18 +304,15 @@ extension SQLiteStore {
     /// Rows that cannot be decoded are skipped.
     static func readingRuns(_ db: Database, tool: Tool, account: AccountKey,
                             since: Date?) throws -> [ReadingRun] {
-        let rows: [Row]
         if let since {
-            rows = try Row.fetchAll(db, sql: """
+            return try decodedRuns(Row.fetchCursor(db, sql: """
                 SELECT * FROM reading_runs WHERE tool = ? AND account_key = ? AND last_at >= ?
                 ORDER BY id
-                """, arguments: [tool.rawValue, account.rawValue, Int(since.timeIntervalSince1970)])
-        } else {
-            rows = try Row.fetchAll(db, sql: """
-                SELECT * FROM reading_runs WHERE tool = ? AND account_key = ? ORDER BY id
-                """, arguments: [tool.rawValue, account.rawValue])
+                """, arguments: [tool.rawValue, account.rawValue, Int(since.timeIntervalSince1970)]))
         }
-        return rows.compactMap(ReadingRun.init(row:))
+        return try decodedRuns(Row.fetchCursor(db, sql: """
+            SELECT * FROM reading_runs WHERE tool = ? AND account_key = ? ORDER BY id
+            """, arguments: [tool.rawValue, account.rawValue]))
     }
 }
 

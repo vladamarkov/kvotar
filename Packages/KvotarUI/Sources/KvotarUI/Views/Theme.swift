@@ -19,8 +19,7 @@ import KvotarCore
 ///    labels and the History footer — use `textSecondary` (6.17:1). Tertiary keeps the reviewed
 ///    hex everywhere it belongs: provenance text on the popover base.
 ///
-/// `HistoryTheme` is a separate palette and is out of scope; it borrows only `dyn` as a hex helper,
-/// so that helper's behaviour must not change.
+/// The History page has its own fixed palette, `HistoryPageTheme`.
 enum Theme {
 
     // MARK: Surfaces

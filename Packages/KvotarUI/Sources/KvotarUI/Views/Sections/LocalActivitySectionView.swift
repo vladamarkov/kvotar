@@ -15,9 +15,7 @@ struct LocalActivitySectionView: View {
     /// Whether the hidden projects are open in place: the view model's state, closed again
     /// whenever the shown period changes (`AppViewModel.projectsExpanded`).
     var projectsExpanded: Bool = false
-    /// Opens History on this provider's own local day, at the project breakdown (`Today` only).
-    var onOpenProjects: () -> Void = {}
-    /// Opens the hidden projects in place (every period but `Today`).
+    /// Opens the hidden projects in place.
     var onExpandProjects: () -> Void = {}
     /// The reader picked another period.
     var onSelectPeriod: (LocalReportPeriod) -> Void = { _ in }
@@ -32,12 +30,10 @@ struct LocalActivitySectionView: View {
     @State private var tokenDetailsOpen = false
     @Environment(\.explanationContext) private var explanation
 
-    /// What a click on `N more projects` does: on `Today` it opens that day's History and opens
-    /// nothing in place; on any other period it opens the list in place and nothing else.
-    static func overflowTapped(section: LocalActivitySection, expand: () -> Void,
-                               openHistory: () -> Void) {
+    /// What a click on `N more projects` does: on every period it opens the list in place and
+    /// nothing else.
+    static func overflowTapped(section: LocalActivitySection, expand: () -> Void) {
         switch section.overflow {
-        case .opensHistory?: openHistory()
         case .expands?: expand()
         case nil: break
         }
@@ -160,8 +156,7 @@ struct LocalActivitySectionView: View {
             ProjectRowView(project: project)
         case .overflow(let label):
             overflowButton(label) {
-                Self.overflowTapped(section: section, expand: onExpandProjects,
-                                    openHistory: onOpenProjects)
+                Self.overflowTapped(section: section, expand: onExpandProjects)
             }
         case .elsewhere:
             if let elsewhere = section.elsewhere { ElsewhereRowView(row: elsewhere) }

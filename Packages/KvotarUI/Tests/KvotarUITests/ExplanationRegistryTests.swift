@@ -305,7 +305,7 @@ final class ExplanationRegistryTests: XCTestCase {
         XCTAssertNil(ExplanationRegistry.sourceTagCard(
             tool: .claude, tag: SourceTag(base: "Source: Claude Code JSONL", age: "3m ago"), freeze: nil))
         XCTAssertNil(ExplanationRegistry.sourceTagCard(
-            tool: .codex, tag: SourceTag(base: HistoryDisplay.pricingNote), freeze: nil))
+            tool: .codex, tag: SourceTag(base: "Priced at published API rates for each model."), freeze: nil))
         // A freeze is about the account; a tag that makes no account claim stays inert under it.
         XCTAssertNil(ExplanationRegistry.sourceTagCard(
             tool: .claude, tag: SourceTag(base: "Source: Claude Code JSONL"), freeze: .reconnecting))

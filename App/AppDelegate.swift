@@ -620,37 +620,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // History window (STEP_109): the menu item and the popover footer link share one
-        // controller; the report is read through the coordinator's attribution engine so it
-        // prices with the popover's table. Opening from the popover closes the popover first.
-        let historyWindow = HistoryWindowController(load: { [weak coordinator] in
-            await coordinator?.historyReport()
+        // controller; the page is read through the coordinator's attribution engine so it prices
+        // with the popover's table. Opening from the popover closes the popover first.
+        let historyWindow = HistoryWindowController(load: { [weak coordinator] pick in
+            await coordinator?.historyPage(pick: pick)
         })
         self.historyWindow = historyWindow
-        coordinator.onAccountActivated = { [weak historyWindow] in historyWindow?.accountChanged() }
-        coordinator.onSessionOwnersAssigned = { [weak historyWindow] in
-            historyWindow?.refreshIfOpen()
-        }
-        // The imported weeks are read by the Plan check at once: an open History shows them too.
-        coordinator.onPastReadingsImported = { [weak historyWindow] _ in
-            historyWindow?.refreshIfOpen()
-        }
-        // A pass that starts holding local reads takes the window's content away, as an account
-        // change does; the load that follows waits for the pass.
-        coordinator.onOwnerPassHoldStarted = { [weak historyWindow] in
-            historyWindow?.accountChanged()
-        }
-        // The status-item menu item keeps the ordinary opening — Summary · All.
-        menuBarController.onOpenHistory = { [weak historyWindow] in historyWindow?.show() }
-        // The popover's footer passes nil (ordinary opening); `N more projects ›` passes a
-        // destination naming its provider and the local day it was describing (STEP_178).
-        // STEP_204: the footer closes the active **quota surface**, popover or window — a
-        // transient popover, or a window, left behind a new key window is a stale sheet the user
-        // must dismiss separately. History keeps its own controller and is not routed by the
-        // presenter (REV-99 §2.3a).
-        viewModel.onOpenHistory = { [weak surfacePresenter, weak historyWindow] destination in
-            surfacePresenter?.closeActiveSurface()
-            historyWindow?.show(destination: destination)
-        }
+        // The page's Plan Check link opens the Plan check in its ordinary opening; History stays
+        // open behind it.
+        historyWindow.onOpenPlanCheck = { [weak self] in self?.planCheckWindow?.show() }
+        historyWindow.listen(to: coordinator)
+        // Both ways in open the ordinary page, on `30 days`: the status-item menu item, and the
+        // popover's footer `History ›`, which first closes the active quota surface (STEP_204).
+        historyWindow.connect(menuItem: &menuBarController.onOpenHistory, popover: viewModel,
+                              closeActiveSurface: { [weak surfacePresenter] in
+                                  surfacePresenter?.closeActiveSurface()
+                              })
         setUpPlanCheck(coordinator: coordinator)
         // Wake-from-sleep → force an immediate re-poll. A suspended `Task.sleep` otherwise leaves
         // the popover on the pre-sleep snapshot (stale % / expired countdown after a mid-sleep
