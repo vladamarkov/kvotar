@@ -989,6 +989,29 @@ final class HistoryReportReaderTests: XCTestCase {
         XCTAssertEqual(marks, ["claude-sonnet-4-6": false, "claude-new-model": true, "nil": true])
     }
 
+    /// The History page reads periods the user never chose, in the background. Its pricing
+    /// uses the same rates and arithmetic, but an unknown model it meets is neither logged nor
+    /// handed to the collector that the next poll writes into `unpriced_models`.
+    func testThePagesPricingLeavesNoTrace() async throws {
+        let (reader, _) = try await makeReader([
+            event(key: "a", daysAgo: 1, input: 1_000, output: 100),
+            event(key: "b", model: "claude-page-only-model", daysAgo: 2, input: 2_000, output: 200),
+        ])
+        UnpricedModelCollector.shared.reset()
+        PricingWarningLog.shared.reset()
+        defer { UnpricedModelCollector.shared.reset(); PricingWarningLog.shared.reset() }
+        let facts = await reader.workFacts(from: now.addingTimeInterval(-6 * 86_400), until: now,
+                                           calendar: calendar("UTC"))
+        let claude = try XCTUnwrap(facts.first { $0.tool == .claude }?.work)
+        XCTAssertGreaterThan(claude.value, 0, "still priced, the unknown model at the fallback")
+        XCTAssertTrue(UnpricedModelCollector.shared.drain().isEmpty, "nothing queued for unpriced_models")
+        XCTAssertTrue(PricingWarningLog.shared.shouldWarn(provider: "claude", model: "claude-page-only-model"),
+                      "nothing logged")
+        // The old window's report, a read the user asked for, still records it.
+        _ = await reader.report(now: now)
+        XCTAssertEqual(UnpricedModelCollector.shared.drain().map(\.model), ["claude-page-only-model"])
+    }
+
     func testPeriodModelValuesSumToThePeriodValueForBothTools() async throws {
         let (reader, _) = try await makeReader([
             event(key: "a", daysAgo: 1, input: 1_000, output: 100),

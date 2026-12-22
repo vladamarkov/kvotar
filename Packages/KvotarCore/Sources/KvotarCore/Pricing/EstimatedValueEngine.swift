@@ -98,9 +98,14 @@ public actor EstimatedValueEngine {
     /// Prices an already-fetched set of per-model totals with the loaded table (STEP_109) — the
     /// History window's per-session figure, where the totals come from a session-scoped query.
     /// Same per-model formula as every window figure; nothing new is priced here.
-    public func value(for totals: [SQLiteStore.ModelTokenTotals], tool: Tool) -> Double {
+    ///
+    /// `quiet`: the same rates and arithmetic, with no warning logged and nothing handed to
+    /// `UnpricedModelCollector`. The History page prices periods the user never chose, in the
+    /// background; such a read leaves no trace in the log or in `unpriced_models`.
+    public func value(for totals: [SQLiteStore.ModelTokenTotals], tool: Tool,
+                      quiet: Bool = false) -> Double {
         totals.reduce(0.0) { partial, totals in
-            partial + Self.value(for: totals, provider: tool.rawValue, table: cachedTable)
+            partial + Self.value(for: totals, provider: tool.rawValue, table: cachedTable, quiet: quiet)
         }
     }
 
@@ -149,8 +154,9 @@ public actor EstimatedValueEngine {
     /// The subtraction is **clamped at zero**: `cached <= input` held in 4,905/4,905 observed
     /// events, but a future provider payload is not bound by that, and a negative uncached count
     /// would silently credit the user.
-    static func value(for totals: SQLiteStore.ModelTokenTotals, provider: String, table: PricingTable?) -> Double {
-        let pricing = resolvePricing(model: totals.model, provider: provider, table: table)
+    static func value(for totals: SQLiteStore.ModelTokenTotals, provider: String, table: PricingTable?,
+                      quiet: Bool = false) -> Double {
+        let pricing = resolvePricing(model: totals.model, provider: provider, table: table, quiet: quiet)
         let outputCost = Double(totals.outputTokens) * (pricing?.outputPerMtok ?? 0)
 
         if provider == Tool.codex.rawValue {
@@ -197,11 +203,14 @@ public actor EstimatedValueEngine {
     /// fired on every call and consumed 33% of the log lines and 36% of the log bytes in one hour
     /// of runtime, which is how an earlier response to this same signal came to be *silencing* it
     /// (commit `8799fd7`). One line still says everything the flood said.
-    static func resolvePricing(model: String?, provider: String, table: PricingTable?) -> ModelPricing? {
+    ///
+    /// `quiet` skips the warning and the collection, and nothing else.
+    static func resolvePricing(model: String?, provider: String, table: PricingTable?,
+                               quiet: Bool = false) -> ModelPricing? {
         guard let table else { return nil }
         if let model, let exact = table.models[model] {
             if let rowProvider = exact.provider, rowProvider != provider {
-                if PricingWarningLog.shared.shouldWarn(provider: provider, model: model + " (provider mismatch)") {
+                if !quiet, PricingWarningLog.shared.shouldWarn(provider: provider, model: model + " (provider mismatch)") {
                     Logger.warning("Pricing row provider does not match request; using provider fallback",
                                    component: .estimatedValueEngine,
                                    metadata: ["model": model, "provider": provider,
@@ -211,11 +220,11 @@ public actor EstimatedValueEngine {
                 return exact
             }
         }
-        if let model {
+        if let model, !quiet {
             UnpricedModelCollector.shared.record(provider: provider, model: model)
         }
         guard let fallback = table.fallback[provider] else { return nil }
-        if let model, PricingWarningLog.shared.shouldWarn(provider: provider, model: model) {
+        if let model, !quiet, PricingWarningLog.shared.shouldWarn(provider: provider, model: model) {
             Logger.warning("Model not found in pricing table; using provider fallback",
                            component: .estimatedValueEngine,
                            metadata: ["model": model, "provider": provider])

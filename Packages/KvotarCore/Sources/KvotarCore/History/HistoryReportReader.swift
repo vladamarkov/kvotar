@@ -116,7 +116,7 @@ public struct HistoryReportReader: Sendable {
         }
         let report = await DailyLocalReportReader.fold(
             tool: tool, read: read.cells, population: DateInterval(start: start, end: max(start, end)),
-            valueEngine: valueEngine)
+            valueEngine: valueEngine, quiet: true)
         var approximate = false
         for model in Set(report.projects.flatMap(\.models).map(\.model)) where !approximate {
             approximate = await valueEngine.isPricedAtFallback(model: model, tool: tool)
