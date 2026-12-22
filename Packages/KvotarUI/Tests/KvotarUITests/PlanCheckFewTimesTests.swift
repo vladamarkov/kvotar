@@ -58,7 +58,7 @@ final class PlanCheckFewTimesTests: XCTestCase {
             let line = choice == .postponedWork ? "You postponed work because of limits."
                 : "You used less AI to stay within limits."
             XCTAssertTrue(f.panel.recommendation.notes.contains(line), "\(f.panel.recommendation.notes)")
-            XCTAssertTrue(f.panel.recommendation.notes.contains("You said limits delayed your work a few times."))
+            XCTAssertTrue(f.panel.recommendation.notes.contains("You said limits changed or delayed your work a few times."))
             // Nothing says work was postponed more than the answer says, nor claims a saving.
             for text in paragraph(f.panel) {
                 for claim in ["often", "every week", "save", "would have covered"] {

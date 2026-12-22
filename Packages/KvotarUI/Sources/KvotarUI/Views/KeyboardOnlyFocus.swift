@@ -1,10 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// Focus for a control that draws its own focus mark: the popover's plan row and Plan Check's
-/// `Hide this suggestion`. Each is `.focusable()` so Tab reaches it without Full Keyboard Access,
-/// and SwiftUI would then also hand it focus by itself: when its window opens, on a click and
-/// when its view is built again after a tool-tab switch. It would show its mark, and Return or
+/// Focus for a control that draws its own focus mark: the popover's plan row. It is
+/// `.focusable()` so Tab reaches it without Full Keyboard Access, and SwiftUI would then also hand
+/// it focus by itself: when its window opens, on a click and when its view is built again after a
+/// tool-tab switch. It would show its mark, and Return or
 /// Space would act on it unseen. Here focus is kept only when it arrives from the Tab key; any
 /// other arrival is given straight back. It is also dropped when the window stops being key, so a
 /// popover opened again starts without it.

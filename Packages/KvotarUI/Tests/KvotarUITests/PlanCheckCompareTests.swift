@@ -105,11 +105,17 @@ final class PlanCheckCompareTests: XCTestCase {
     }
 
     /// The main advice for the same histories (decision rule 3): 14% and exactly 16% suggest the
-    /// cheaper plan with the estimate said; 22% and 16.01% keep the plan, the option left here.
+    /// cheaper plan with the estimate said; 22% and 16.01% keep the plan, the option left here:
+    /// under that Keep heading the tab offers Compare plans alone.
     func testTheMainAdviceFollowsDecisionRuleThree() throws {
         for (weekly, keep) in [(14.0, false), (16, false), (16.01, true), (22, true)] {
-            let p = try Self.max(weekly: { _ in weekly }, five: 12).panel
-            guard case .shown(let s) = p.advice else { return XCTFail("\(weekly): \(p.advice)") }
+            let f = try Self.max(weekly: { _ in weekly }, five: 12)
+            let p = f.panel
+            if keep {
+                XCTAssertEqual(p.advice, .none, "\(weekly)")
+                XCTAssertEqual(p.compare, PlanCheckDisplay.comparePlans, "\(weekly)")
+            } else if case .shown = p.advice {} else { XCTFail("\(weekly): \(p.advice)") }
+            let s = try XCTUnwrap(PlanCheckTestTable.suggestion(f.result, context: f.context), "\(weekly)")
             XCTAssertEqual(s.opens, .comparison)
             XCTAssertEqual(s.title, keep ? "Keep Max for now." : "Consider Pro if it includes the features you use.", "\(weekly)")
             XCTAssertEqual(s.line, keep ? "Your readings don’t establish 20% spare capacity on every limit of Pro."

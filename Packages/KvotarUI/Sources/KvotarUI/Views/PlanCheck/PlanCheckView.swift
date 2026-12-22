@@ -621,31 +621,22 @@ struct PlanCheckPanelView: View {
         }
     }
 
-    /// `What to do`: its title with `Hide this suggestion` at its right end under a `Consider …`
-    /// heading (ruling 33 e), its paragraph, then the primary button with Compare plans, or what the
-    /// advice offers instead. Nothing where there is nothing to say or press.
+    /// `What to do`: under a `Consider …` heading its title and paragraph, then the primary button
+    /// with Compare plans, or what the advice offers instead; under a `Keep …` heading no box, one
+    /// prominent Compare plans. Nothing where there is nothing to say or press.
     @ViewBuilder private var actions: some View {
         let sentences = panel.whatToDoSentences(current: current)
         if sentences.isEmpty {
             // No sentence: no box and no title, the controls alone.
-            if panel.advice != .none || panel.compare != nil || panel.hideOffered(current: current) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if panel.hideOffered(current: current) {
-                        HStack { Spacer(minLength: 8); hideLink }
-                    }
-                    adviceParts
-                }
+            if panel.advice != .none || panel.compare != nil {
+                adviceParts
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(PlanCheckDisplay.whatToDoTitle)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 8)
-                    if panel.hideOffered(current: current) { hideLink }
-                }
+                Text(PlanCheckDisplay.whatToDoTitle)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
                 ForEach(sentences, id: \.self) { text in
                     Text(text)
                         .font(.system(size: 13))
@@ -676,19 +667,12 @@ struct PlanCheckPanelView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-        case .setAside(let notice, let undo, let link):
+        case .note(let note):
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    Text(notice)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textSecondary)
-                    PlanCheckLink(title: undo) { Task { await viewModel.undoNotNow() } }
-                    if let link {
-                        Spacer(minLength: 8)
-                        PlanCheckLink(title: link) { viewModel.open(.request) }
-                            .planCheckCard("write-link", PlanCheckDisplay.Cards.writeToAdmin)
-                    }
-                }
+                Text(note)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 standaloneCompare
             }
         case .link(let note, let label, let opens):
@@ -701,6 +685,12 @@ struct PlanCheckPanelView: View {
                 }
                 PlanCheckLink(title: label) { viewModel.open(opens) }
                     .planCheckCard("advice-link", Self.card(opens))
+                if opens == .request, let warning = panel.adviceWarning {
+                    Text(warning)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 standaloneCompare
             }
         case .none:
@@ -721,10 +711,6 @@ struct PlanCheckPanelView: View {
                 .fixedSize()
                 .planCheckCard("compare", PlanCheckDisplay.Cards.comparePlans)
         }
-    }
-
-    private var hideLink: some View {
-        PlanCheckHideLink { Task { await viewModel.notNow() } }
     }
 
     /// The card of a control that opens `opens`.
@@ -929,44 +915,6 @@ struct PlanCheckFlow: Layout {
             rowHeight = max(rowHeight, size.height)
         }
         return rows
-    }
-}
-
-/// `Hide this suggestion` (ruling 33 e): a quiet link at the right end of the `What to do` title
-/// line, with its hover hint. Tab reaches it as it reaches the popover's plan row, and Return or
-/// Space hides; it takes focus only from the Tab key, and only then draws its focus ring and
-/// underline (`keyboardOnlyFocus`). One accessibility button named by its label.
-struct PlanCheckHideLink: View {
-    let action: () -> Void
-    @State private var ring = false
-
-    var body: some View {
-        Button(action: action) {
-            Text(PlanCheckDisplay.hideSuggestion)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textSecondary)
-                .underline(ring)
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .keyboardOnlyFocus(mark: $ring)
-        .focusEffectDisabled()
-        .overlay(
-            RoundedRectangle(cornerRadius: 4)
-                .stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
-                .padding(-3)
-                .opacity(ring ? 1 : 0)
-                .allowsHitTesting(false)
-        )
-        .onKeyPress(keys: [.return, .space]) { _ in
-            action()
-            return .handled
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(Text(PlanCheckDisplay.hideSuggestion))
-        .accessibilityAction { action() }
-        .planCheckCard("hide-suggestion", PlanCheckDisplay.Cards.hideSuggestion)
     }
 }
 

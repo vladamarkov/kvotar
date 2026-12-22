@@ -117,13 +117,11 @@ extension PlanCheckDisplay {
                 unpriced = true
             }
             let rec = expired ? nil : e.panel?.recommendation
-            // Set aside: the facts, and no advice.
-            let aside = rec?.setAside == true
             var card = PlanCheckOverview.Card(
                 tool: e.tool, title: e.panel?.identity.cardTitle ?? toolName(e.tool),
                 account: e.panel?.identity.account, price: price, payer: payer,
-                kind: aside ? nil : rec?.kind,
-                heading: aside ? setAside : rec?.heading ?? (expired ? couldNotRead : e.quiet),
+                kind: rec?.kind,
+                heading: rec?.heading ?? (expired ? couldNotRead : e.quiet),
                 reason: rec?.reason, review: "Review \(toolName(e.tool)) ›")
             card.note = e.kept?.note
             card.notice = e.notice

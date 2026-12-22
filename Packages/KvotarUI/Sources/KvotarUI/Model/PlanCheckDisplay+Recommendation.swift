@@ -38,42 +38,29 @@ extension PlanCheckPanel {
         /// Why, for the Overview card: the first fact (else the finding), then the cell's first
         /// note; a condition is never first. While blocked, the finding comes first.
         public let reason: String
-        /// The paragraph under `What to do`; nil where there is nothing to add to the buttons.
+        /// The paragraph under `What to do`, under a `Consider …` heading only; nil where there is
+        /// nothing to add to the buttons.
         public let whatToDo: String?
-        /// Hidden (`Not now` as stored): no heading, What to do or advice anywhere; the facts stay.
-        public var setAside = false
 
-        /// Set aside: the facts alone, no advice and no notes.
-        func settingAside(finding: String) -> Recommendation {
-            var r = Recommendation(kind: kind, heading: heading, urgent: urgent, notes: [], facts: facts,
-                                   restated: restated, factsReplaceFinding: factsReplaceFinding,
-                                   reason: facts.isEmpty ? finding : facts.prefix(2).joined(separator: " "),
-                                   whatToDo: nil)
-            r.setAside = true
-            return r
-        }
+        /// `Keep …` or `Keep … for now`: no `What to do` box, one Compare plans button.
+        public var isKeep: Bool { kind != .change }
     }
 
-    /// Whether the tab shows the recommendation: not while set aside, nor on an expired result.
-    public func recommendationShown(current: Bool) -> Bool { current && !recommendation.setAside }
+    /// Whether the tab shows the recommendation: not on an expired result.
+    public func recommendationShown(current: Bool) -> Bool { current }
 
-    /// The sentences of the `What to do` box; empty while set aside or expired.
+    /// The sentences of the `What to do` box: under a `Consider …` heading only, never on an
+    /// expired result.
     public func whatToDoSentences(current: Bool) -> [String] {
-        guard recommendationShown(current: current) else { return [] }
+        guard recommendationShown(current: current), !recommendation.isKeep else { return [] }
         return [recommendation.whatToDo, compareLead].compactMap { $0 }
-    }
-
-    /// `Hide this suggestion` (ruling 33 e): offered under a `Consider …` heading only, while it is
-    /// shown. Under Keep and Keep for now there is none; one already active keeps its Undo.
-    public func hideOffered(current: Bool) -> Bool {
-        recommendationShown(current: current) && recommendation.kind == .change
     }
 
     /// The popover row's reason (ruling 37): under a `Consider …` heading only, the first of the
     /// reason lines the tab shows under that heading; nil under Keep, Keep for now, a block, or
     /// where the row gives no advice.
     public var popoverReason: String? {
-        guard let line, line.icon == nil, recommendation.kind == .change, !recommendation.setAside else { return nil }
+        guard let line, line.icon == nil, recommendation.kind == .change else { return nil }
         return reasonLines(showFinding: !(blockBox != nil || recommendation.urgent)).first
     }
 
@@ -95,13 +82,29 @@ extension PlanCheckDisplay {
     /// says the answer.
     static let datedAnswer = "you said limits made you change or delay work"
 
+    /// Why Keep … for now wins when a limit keeps running out and no work was held back: the
+    /// follow-up's answers that got the developer through, or that none held work back.
+    static func gotThroughLine(_ list: [WorkAdjustment]) -> String {
+        let ways = list.compactMap { adjustment -> String? in
+            switch adjustment {
+            case .waitedForReset: return "waiting for a reset"
+            case .switchedModels: return "switching models"
+            case .switchedProvider: return "switching to another provider"
+            case .boughtCredits: return "buying extra credits"
+            case .postponedWork, .usedLessAI: return nil
+            }
+        }
+        return ways.isEmpty ? "You didn’t report postponing work or using less AI."
+            : "You got through by \(joined(ways))."
+    }
+
     /// The reason line an answer adds (ruling 29 b).
     static func answerLine(_ answer: WorkAnswer) -> String? {
         switch answer {
         case .never: return "You said limits didn’t hold up your work."
         case .once: return "You said this happened once."
-        case .aFewTimes: return "You said limits delayed your work a few times."
-        case .often: return "You said limits often delayed your work."
+        case .aFewTimes: return "You said limits changed or delayed your work a few times."
+        case .often: return "You said limits often changed or delayed your work."
         case .notSure: return "You weren’t sure how often limits delayed your work."
         }
     }
@@ -156,6 +159,13 @@ extension PlanCheckDisplay.Parts {
         }
         if rec.compareCreditCost {
             notes.append("Check what the credits cost you against the price of a larger plan.")
+        }
+        // Under Keep … for now the credit spending measured is a reason, said without the larger
+        // plan's price (ruling 29 e as amended): that price is in Compare plans.
+        if rec.heading == .keepForNow, let spent = spendingSentence(rec) { notes.append(spent) }
+        // Why Keep wins, last (ruling 29 b): only under Keep … for now.
+        if rec.heading == .keepForNow, case .gotThrough(let list) = rec.note {
+            notes.append(PlanCheckDisplay.gotThroughLine(list))
         }
         let list = factList(rec, said: said)
         let facts = list.lines
@@ -356,7 +366,7 @@ extension PlanCheckDisplay.Parts {
 
     func noteSentence(_ note: PlanCheckResult.Recommendation.Note) -> String? {
         switch note {
-        case .none, .adjustedWork: return nil
+        case .none, .adjustedWork, .gotThrough: return nil
         case .saidNoHoldUp: return "You said limits didn’t hold up your work."
         case .noLimitInTheWay: return "Your readings show no limit in the way."
         case .ifItRegularlyDelays:
@@ -410,26 +420,27 @@ extension PlanCheckDisplay.Parts {
             return "Credits let you pay for extra usage after a limit runs out, without changing your plan."
         case .askLargerSeat, .askHigherLimit:
             return request?.suggestion
-        case .keep:
-            // A firm Keep after `Never` on a limit that keeps running out names no larger plan
-            // (ruling 29 f): Compare plans holds it.
-            if rec.evidence == .keepsRunningOut, result.answer == .never { return nil }
-            return rec.upgrade.flatMap(upgradeSentence) ?? suggestion?.line
-        case .keepForNow:
-            // A limit that keeps running out: what the larger plan gives and costs. Else the
-            // suggestion's facts stay; its title would argue with the heading.
-            return withSpending(rec, rec.upgrade.flatMap(upgradeSentence) ?? suggestion?.line)
+        case .keep, .keepForNow:
+            // No `What to do` under a Keep heading (ruling 28 d as amended): no larger plan or its
+            // price is named on the tab; Compare plans holds them.
+            return nil
         }
     }
 
-    /// The credit spending measured where the larger plan wins, before what that plan costs
-    /// (ruling 29 e): `You spent $90 on credits in the last 4 weeks. Max costs $80 more a month.`
-    /// Both figures with their periods; nothing says the larger plan would have covered it.
-    func withSpending(_ rec: PlanCheckResult.Recommendation, _ sentence: String?) -> String? {
-        guard let s = rec.spending else { return sentence }
+    /// The credit spending measured where the larger plan wins (ruling 29 e): `You spent $90 on
+    /// credits in the last 4 weeks.` With its period; nothing says the larger plan would have
+    /// covered it.
+    func spendingSentence(_ rec: PlanCheckResult.Recommendation) -> String? {
+        guard let s = rec.spending else { return nil }
         let span = s.weeks.map { $0 == 1 ? "the last week" : "the last \($0) weeks" } ?? "the last 30 days"
-        let spent = "You spent \(PlanCheckDisplay.money(s.spent, currency: s.currency)) on credits in \(span)."
-        return [spent, sentence].compactMap { $0 }.joined(separator: " ")
+        return "You spent \(PlanCheckDisplay.money(s.spent, currency: s.currency)) on credits in \(span)."
+    }
+
+    /// Under Consider upgrading, the spending before what the larger plan costs: `You spent $90 on
+    /// credits in the last 4 weeks. Max costs $80 more a month.`
+    func withSpending(_ rec: PlanCheckResult.Recommendation, _ sentence: String?) -> String? {
+        let all = [spendingSentence(rec), sentence].compactMap { $0 }
+        return all.isEmpty ? nil : all.joined(separator: " ")
     }
 
     /// The larger plan with the ratio for the limit that decided it and the price difference

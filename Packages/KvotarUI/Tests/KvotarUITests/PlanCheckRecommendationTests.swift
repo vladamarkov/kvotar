@@ -135,11 +135,19 @@ final class PlanCheckRecommendationTests: XCTestCase {
         try check("max", .never, .keep, "Keep Max")
         let firm = try fixture("max", .never).panel
         XCTAssertTrue(firm.recommendation.notes.contains("You said limits didn’t hold up your work."))
-        // Ruling 29 f: a firm Keep names no larger plan under What to do; Compare plans holds it.
+        // Ruling 29 f: no Keep names a larger plan under What to do; Compare plans holds it.
         XCTAssertNil(firm.recommendation.whatToDo)
         XCTAssertNotNil(firm.compare)
-        // Keep … for now and Consider upgrading keep the sentence.
-        XCTAssertEqual(try fixture("max", .once).panel.recommendation.whatToDo, "Ultra costs $100 more a month.")
+        for answer in [WorkAnswer.once, .aFewTimes] {
+            let wait = try fixture("max", answer).panel
+            XCTAssertNil(wait.recommendation.whatToDo, "\(answer)")
+            XCTAssertFalse(wait.whatToDoShown(current: true), "\(answer)")
+            XCTAssertEqual(wait.compare, PlanCheckDisplay.comparePlans, "\(answer)")
+            for line in wait.reasonLines(showFinding: true) + [wait.recommendation.reason] {
+                XCTAssertFalse(line.contains("Ultra") || line.contains("$100"), "\(answer): \(line)")
+            }
+        }
+        // Consider upgrading keeps the sentence.
         XCTAssertEqual(try fixture("max", .often).panel.recommendation.whatToDo, "Ultra costs $100 more a month.")
     }
 
@@ -150,6 +158,59 @@ final class PlanCheckRecommendationTests: XCTestCase {
         try check("max", .aFewTimes, .keepForNow, "Keep Max for now")
         try check("five-hour-you-pay", .once, .keepForNow, "Keep Plus for now")
         try check("credits-spend", .once, .buyCredits, "Consider buying extra credits")
+    }
+
+    static let noLostWork = "You didn’t report postponing work or using less AI."
+
+    /// Why Keep … for now wins (ruling 29 b, Q1): a limit that keeps running out, Once or A few
+    /// times, no work held back. Last among the reason lines; with got-through choices they are
+    /// named, joined with "and"; with none chosen, that no work was lost.
+    func testWhyKeepWinsWhenNoWorkWasLost() throws {
+        let cases: [(WorkAnswer, [WorkAdjustment], String)] = [
+            (.once, [], Self.noLostWork),
+            (.aFewTimes, [], Self.noLostWork),
+            (.aFewTimes, [.waitedForReset], "You got through by waiting for a reset."),
+            (.once, [.waitedForReset, .switchedModels], "You got through by waiting for a reset and switching models."),
+            (.aFewTimes, [.waitedForReset, .switchedModels, .switchedProvider, .boughtCredits],
+             "You got through by waiting for a reset, switching models, switching to another provider and buying extra credits."),
+        ]
+        for (answer, list, line) in cases {
+            let label = "\(answer) \(list)"
+            let f = try fixture("max", answer, more: list.isEmpty ? [] : [.adjustments(list)])
+            XCTAssertEqual(f.panel.recommendation.heading, "Keep Max for now", label)
+            XCTAssertEqual(f.panel.recommendation.notes.last, line, label)
+            XCTAssertEqual(f.panel.reasonLines(showFinding: true).last, line, label)
+            XCTAssertEqual(f.panel.reasonLines(showFinding: true).filter { $0 == line }.count, 1, label)
+        }
+    }
+
+    /// No why-Keep sentence where the final heading is not Keep … for now on a limit that keeps
+    /// running out with nothing held back: work lost (mixed answers too), credits recommended,
+    /// thin evidence, a plan that fits, Often, Never, no answer, or a company's Keep … for now
+    /// whose answer held work back.
+    func testNoWhyKeepSentenceElsewhere() throws {
+        let gotThrough = { (p: PlanCheckPanel) in
+            p.reasonLines(showFinding: true).contains { $0 == Self.noLostWork || $0.hasPrefix("You got through by") }
+        }
+        let cases: [(String, WorkAnswer?, [WorkAdjustment])] = [
+            ("max", .once, [.postponedWork]),
+            ("max", .aFewTimes, [.waitedForReset, .usedLessAI]),
+            ("credits-spend", .once, []),
+            ("credits-spend", .aFewTimes, [.waitedForReset]),
+            ("ran-out-once", .once, []),
+            ("codex-two-weeks", .aFewTimes, []),
+            ("fits", .once, []),
+            ("max", .often, []),
+            ("max", .never, []),
+            ("max", nil, []),
+            ("max", .notSure, []),
+        ]
+        for (name, answer, list) in cases {
+            let f = try fixture(name, answer, more: list.isEmpty ? [] : [.adjustments(list)])
+            XCTAssertFalse(gotThrough(f.panel), "\(name) \(String(describing: answer)) \(list): \(f.panel.recommendation.heading)")
+        }
+        // The gate is the final heading: credits-spend with Once is Consider buying extra credits.
+        XCTAssertEqual(try fixture("credits-spend", .once).panel.recommendation.heading, "Consider buying extra credits")
     }
 
     func testKeepsRunningOutOften() throws {
@@ -322,15 +383,15 @@ final class PlanCheckRecommendationTests: XCTestCase {
         let said: [WorkAnswer: String] = [
             .never: "You said limits didn’t hold up your work.",
             .once: "You said this happened once.",
-            .aFewTimes: "You said limits delayed your work a few times.",
-            .often: "You said limits often delayed your work.",
+            .aFewTimes: "You said limits changed or delayed your work a few times.",
+            .often: "You said limits often changed or delayed your work.",
             .notSure: "You weren’t sure how often limits delayed your work.",
         ]
         let affected = "You said limits affected your work, so a smaller plan isn’t suggested."
         var cells: Set<String> = []
         for name in F.names {
             guard let bare = try answered(name, nil) else { continue }
-            if !bare.panel.recommendation.setAside, bare.fixture.result.answer == nil {
+            if bare.fixture.result.answer == nil {
                 XCTAssertEqual(bare.panel.question.effect, "Your answer changes what Kvotar recommends.", name)
                 XCTAssertFalse(bare.panel.reasonLines(showFinding: true).contains { $0.hasPrefix("You said") }, name)
             }
@@ -338,7 +399,7 @@ final class PlanCheckRecommendationTests: XCTestCase {
                 let made = try XCTUnwrap(try answered(name, answer), name)
                 let f = made.fixture
                 let rec = f.result.recommendation(table: f.context.table, identified: f.context.identified)
-                guard !made.panel.recommendation.setAside, f.result.answer == answer else { continue }
+                guard f.result.answer == answer else { continue }
                 cells.insert("\(rec.evidence) \(answer)")
                 XCTAssertEqual(made.panel.question.effect,
                                PlanCheckDisplay.answerRule(answer, company: f.result.payer.value == .company), "\(name) \(answer)")
@@ -400,48 +461,40 @@ final class PlanCheckRecommendationTests: XCTestCase {
         XCTAssertNotEqual(f.result.recommendation(table: f.context.table).note, .largestPlan)
     }
 
-    // MARK: Not now hides the advice, keeps the facts
+    // MARK: A Not now stored before Hide was removed
 
-    func testNotNowHidesTheRecommendationAndUndoRestoresIt() throws {
-        let first = try fixture("max", .often)
-        let notNow = PlanCheckChoice.notNow(conclusion: first.panel.conclusionKey, stopRunID: first.panel.stopRunID)
-        let hidden = try fixture("max", .often, more: [notNow])
-        let rec = hidden.panel.recommendation
-        XCTAssertTrue(rec.setAside)
-        XCTAssertFalse(hidden.panel.recommendationShown(current: true))
-        XCTAssertNil(rec.whatToDo)
-        let lines = hidden.panel.reasonLines(showFinding: true)
-        XCTAssertTrue(lines.contains("Your weekly limit ran out in 2 of the last 4 weeks."), "\(lines)")
-        for text in lines + [rec.reason] {
-            XCTAssertFalse(text.contains("Consider") || text.contains("Ultra"), "“\(text)”")
+    /// The same record with and without a `Not now` an older build stored, under no answer and
+    /// every answer, Never included: the tab (heading, reason lines, What to do, advice), the
+    /// Overview card (heading, icon, reason) and the popover row agree, as if it were never there.
+    func testAnOldNotNowIsIgnoredOnEverySurface() throws {
+        for answer in [nil] + WorkAnswer.allCases.map(Optional.some) {
+            let label = "\(String(describing: answer))"
+            let old = try fixture("old-not-now", answer)
+            let plain = try fixture("five-hour-you-pay", answer)
+            XCTAssertEqual(old.panel.recommendation, plain.panel.recommendation, label)
+            XCTAssertEqual(old.panel.reasonLines(showFinding: true), plain.panel.reasonLines(showFinding: true), label)
+            XCTAssertEqual(old.panel.advice, plain.panel.advice, label)
+            XCTAssertEqual(old.panel.compare, plain.panel.compare, label)
+            XCTAssertEqual(old.panel.line, plain.panel.line, label)
+            XCTAssertNotNil(old.panel.line, label)
+            let (a, b) = (card(old), card(plain))
+            XCTAssertEqual(a.heading, b.heading, label)
+            XCTAssertEqual(a.kind, b.kind, label)
+            XCTAssertNotNil(a.kind, label)
+            XCTAssertEqual(a.reason, b.reason, label)
+            XCTAssertEqual(old.result.hidden, plain.result.hidden, label)
         }
-        guard case .setAside = hidden.panel.advice else { return XCTFail("\(hidden.panel.advice)") }
-        let c = card(hidden)
-        XCTAssertNil(c.kind)
-        XCTAssertEqual(c.heading, PlanCheckDisplay.setAside)
-        XCTAssertFalse(c.reason?.contains("Consider") == true, c.reason ?? "")
-        // Undo: back as it was.
-        let undone = try fixture("max", .often, more: [notNow, .undoNotNow])
-        XCTAssertFalse(undone.panel.recommendation.setAside)
-        XCTAssertEqual(undone.panel.recommendation.heading, "Consider upgrading")
-        XCTAssertNotNil(undone.panel.recommendation.whatToDo)
-        XCTAssertEqual(card(undone).heading, "Consider upgrading")
-        // A request set aside too.
-        let company = try fixture("company-paid", .often)
-        let asked = try fixture("company-paid", .often,
-                                more: [.notNow(conclusion: company.panel.conclusionKey, stopRunID: company.panel.stopRunID)])
-        XCTAssertTrue(asked.panel.recommendation.setAside)
-        XCTAssertNil(asked.panel.recommendation.whatToDo)
         // An expired tab shows no recommendation.
+        let first = try fixture("max", .often)
         XCTAssertTrue(first.panel.recommendationShown(current: true))
         XCTAssertFalse(first.panel.recommendationShown(current: false))
     }
 
-    // MARK: What to do names the larger plan under Keep for now too
+    // MARK: No larger plan under Keep for now
 
     /// Personal Claude Max, Fable out in 2 of the last 4 weeks, no answer: Keep Max for now with
-    /// the condition, and What to do says what Ultra gives and costs.
-    func testKeepForNowSaysWhatTheLargerPlanGives() throws {
+    /// the condition, no What to do, and Ultra's figure and price only in Compare plans.
+    func testKeepForNowNamesNoLargerPlan() throws {
         let r = F.Recorder(tool: .claude, account: F.claudeKey)
         let tier = "default_claude_max_5x"
         let full = { (t: TimeInterval) in
@@ -454,8 +507,13 @@ final class PlanCheckRecommendationTests: XCTestCase {
         guard case .modelKeepsRunningOut("Fable", 2) = result.conclusion else { return XCTFail("\(result.conclusion)") }
         XCTAssertEqual(panel.recommendation.heading, "Keep Max for now")
         XCTAssertTrue(panel.recommendation.notes.contains("Consider upgrading if this regularly delays your work."))
-        XCTAssertEqual(panel.recommendation.whatToDo, "Ultra has about twice the Fable weekly allowance, for $100 more a month.")
-        XCTAssertTrue(panel.whatToDoShown(current: true))
+        XCTAssertNil(panel.recommendation.whatToDo)
+        XCTAssertFalse(panel.whatToDoShown(current: true))
+        XCTAssertEqual(panel.compare, PlanCheckDisplay.comparePlans)
+        XCTAssertEqual(panel.advice, .none)
+        for line in panel.reasonLines(showFinding: true) {
+            XCTAssertFalse(line.contains("Ultra") || line.contains("$100"), line)
+        }
     }
 
     /// The box is never a title over buttons alone: no sentence, no title.

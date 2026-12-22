@@ -1148,14 +1148,6 @@ public final class PlanCheckViewModel: ObservableObject {
         payerClicks[tool] = clicks.shown == nil && clicks.written == nil ? nil : clicks
     }
 
-    /// `Hide this suggestion`: only where the panel offers it, under a `Consider …` heading.
-    public func notNow() async {
-        guard let p = panel, isCurrent, p.hideOffered(current: true) else { return }
-        await choose(.notNow(conclusion: p.conclusionKey, stopRunID: p.stopRunID))
-    }
-
-    public func undoNotNow() async { await choose(.undoNotNow) }
-
     // MARK: The popover row
 
     private func updateLines() {

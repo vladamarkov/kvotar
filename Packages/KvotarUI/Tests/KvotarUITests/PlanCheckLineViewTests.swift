@@ -43,26 +43,20 @@ final class PlanCheckLineViewTests: XCTestCase {
             XCTAssertEqual(try line(name)?.text, "Keep Plus for now", name)
         }
         XCTAssertEqual(try line("early-look-claude")?.text, "Keep Pro for now")
-        XCTAssertNil(try line("set-aside"), "set aside: the plan alone")
+        XCTAssertEqual(try line("old-not-now")?.text, "Keep Plus for now", "an old Not now hides nothing")
     }
 
-    /// An active `Not now` hides the row's recommendation under every answer, Never included;
-    /// Undo brings it back, Never's own recommendation alone.
-    func testNotNowHidesTheRowUnderEveryAnswer() throws {
+    /// A `Not now` stored before "Hide this suggestion" was removed hides nothing: under every
+    /// answer, Never included, the row says what the same record says without it.
+    func testAnOldNotNowHidesNothingUnderEveryAnswer() throws {
         let table = try PlanCheckTestTable.load()
-        let set = try XCTUnwrap(PlanCheckFixtures.fixture("set-aside", table: table))
-        XCTAssertNotNil(set.result.state.heldNotNow)
-        for answer in WorkAnswer.allCases {
-            let f = try XCTUnwrap(PlanCheckFixtures.fixture("set-aside", table: table, choices: [.answer(answer)]))
-            XCTAssertNotNil(f.result.state.heldNotNow, "\(answer): still set aside")
-            XCTAssertNil(f.panel.line, "\(answer): the plan alone")
+        for answer in [nil] + WorkAnswer.allCases {
+            let choices: [PlanCheckChoice] = answer.map { [.answer($0)] } ?? []
+            let old = try XCTUnwrap(PlanCheckFixtures.fixture("old-not-now", table: table, choices: choices))
+            let plain = try XCTUnwrap(PlanCheckFixtures.fixture("five-hour-you-pay", table: table, choices: choices))
+            XCTAssertNotNil(old.panel.line, "\(String(describing: answer))")
+            XCTAssertEqual(old.panel.line, plain.panel.line, "\(String(describing: answer))")
         }
-        let undone = try XCTUnwrap(PlanCheckFixtures.fixture("set-aside", table: table,
-                                                             choices: [.answer(.never), .undoNotNow]))
-        let never = try XCTUnwrap(PlanCheckFixtures.fixture("five-hour-you-pay", table: table,
-                                                            choices: [.answer(.never)]))
-        XCTAssertNotNil(undone.panel.line, "Undo brings it back")
-        XCTAssertEqual(undone.panel.line, never.panel.line, "Never's recommendation alone")
     }
 
     // MARK: The drawn popover
