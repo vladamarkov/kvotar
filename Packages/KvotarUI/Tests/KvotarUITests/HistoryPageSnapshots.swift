@@ -180,7 +180,8 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
     func testLoadingStatesDraw() throws {
         let pngs = PlanCheckSnapshots.PNGs()
         let thirty = try XCTUnwrap(cases().first { $0.0 == "30-days-both" }?.1)
-        let waiting: (HistoryPeriod) async -> HistoryPage? = { _ in
+        let waiting: HistoryPageViewModel.Load = { pick in
+            _ = await pick()
             try? await Task.sleep(for: .seconds(3_600))
             return nil
         }
@@ -190,7 +191,7 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
         try draw(pending, Self.opening, name: "switching-to-12-months-860x640", into: pngs)
 
         let first = HistoryPageViewModel(load: waiting)
-        first.reload()
+        first.open()
         XCTAssertTrue(first.isLoading)
         try draw(first, Self.opening, name: "first-read-860x640", into: pngs)
         try pngs.check(writingTo: outDir)

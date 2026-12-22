@@ -2,59 +2,84 @@ import XCTest
 import KvotarCore
 @testable import KvotarUI
 
-/// The History page's load rules (docs/spec/history-v2.md, "The page", "The period"), with a
-/// loader the test answers by hand: every load is counted and lands when the test says.
+/// The History page's three pages in memory and the one worker that reads them
+/// (docs/spec/history-v2.md, "The page", "The period"), with a loader the test answers by hand:
+/// every read is counted and lands when the test says.
 @MainActor
 final class HistoryPageViewModelTests: XCTestCase {
 
-    /// A loader whose calls wait until the test answers them.
+    /// A loader whose reads wait until the test answers them. Like the coordinator's, it may
+    /// first wait for an owner pass (`holding`), then calls `pick`, then reads.
     @MainActor
     final class Loader {
-        struct Call {
-            let period: HistoryPeriod
-            let continuation: CheckedContinuation<HistoryPage?, Never>
-        }
-        private(set) var calls: [Call] = []
+        private var reads: [CheckedContinuation<HistoryPage?, Never>] = []
+        private var holds: [CheckedContinuation<Void, Never>] = []
+        /// The periods `pick` chose, in order: one per read.
         private(set) var periods: [HistoryPeriod] = []
+        /// Calls whose `pick` returned nil.
+        private(set) var emptyPicks = 0
         private(set) var cancelled = 0
-        /// The most calls unanswered at one time: a cancelled call still runs until answered, as
-        /// a real read runs to its next check.
+        /// The most calls running at one time, holding or reading. A cancelled call still runs
+        /// until answered, as a real read runs to its next check.
         private(set) var mostAtOnce = 0
-        private var answered = 0
+        private var running = 0
+        /// New calls wait for `release` before they pick.
+        var holding = false
 
-        func load(_ period: HistoryPeriod) async -> HistoryPage? {
+        func load(_ pick: HistoryPageViewModel.Pick) async -> HistoryPage? {
+            running += 1
+            mostAtOnce = max(mostAtOnce, running)
+            defer { running -= 1 }
+            if holding { await withCheckedContinuation { holds.append($0) } }
+            guard let period = pick() else {
+                emptyPicks += 1
+                return nil
+            }
             periods.append(period)
             return await withTaskCancellationHandler {
-                await withCheckedContinuation {
-                    calls.append(Call(period: period, continuation: $0))
-                    mostAtOnce = max(mostAtOnce, unanswered)
-                }
+                await withCheckedContinuation { reads.append($0) }
             } onCancel: {
                 Task { @MainActor in self.cancelled += 1 }
             }
         }
 
-        /// Answers the oldest unanswered call.
-        func answer(_ page: HistoryPage?) async {
-            await settle()
-            let call = calls[answered]
-            answered += 1
-            call.continuation.resume(returning: page)
-            await settle()
+        /// Ends the owner pass every waiting call holds for.
+        func release() async {
+            await HistoryPageViewModelTests.settle()
+            holding = false
+            let waiting = holds
+            holds = []
+            waiting.forEach { $0.resume() }
+            await HistoryPageViewModelTests.settle()
         }
 
-        var unanswered: Int { calls.count - answered }
+        /// Answers the oldest unanswered read.
+        func answer(_ page: HistoryPage?) async {
+            await HistoryPageViewModelTests.settle()
+            guard !reads.isEmpty else { return XCTFail("no read to answer") }
+            reads.removeFirst().resume(returning: page)
+            await HistoryPageViewModelTests.settle()
+        }
+
+        var unanswered: Int { reads.count }
+        var waitingToPick: Int { holds.count }
     }
 
     private var loader: Loader!
     private var model: HistoryPageViewModel!
+    private var day = Date(timeIntervalSince1970: 1_800_000_000)
 
     override func setUp() async throws {
         loader = Loader()
-        model = HistoryPageViewModel(load: { [loader] in await loader!.load($0) })
+        model = HistoryPageViewModel(load: { [loader] pick in await loader!.load(pick) },
+                                     today: { [unowned self] in self.day })
     }
 
-    private static func settle() async { for _ in 0..<20 { await Task.yield() } }
+    override func tearDown() async throws {
+        XCTAssertLessThanOrEqual(loader.mostAtOnce, 1, "never two reads at once")
+    }
+
+    static func settle() async { for _ in 0..<30 { await Task.yield() } }
     private func settle() async { await Self.settle() }
 
     private static var utc: Calendar {
@@ -70,362 +95,322 @@ final class HistoryPageViewModelTests: XCTestCase {
                             calendar: Self.utc, pricesCheckedOn: nil)
     }
 
-    private func open() async {
-        model.prepareForOpen()
-        model.reload()
+    /// Answers the oldest read with the page of the period it read.
+    private func answerRead(account: Int = 0) async {
         await settle()
+        guard loader.unanswered > 0 else { return XCTFail("no read to answer") }
+        let period = loader.periods[loader.periods.count - loader.unanswered]
+        await loader.answer(page(period, account: account))
     }
 
-    private func opened(on period: HistoryPeriod = .thirtyDays) async {
-        await open()
-        await loader.answer(page(.thirtyDays))
-        if period != .thirtyDays {
-            model.select(period)
-            await loader.answer(page(period))
-        }
-    }
-
-    // MARK: Opening and focus
-
-    func testAnOpenIsOneLoadAndAFocusDuringItIsAbsorbed() async {
-        await open()
-        model.reload()   // the window becomes key while the open's load runs
-        await settle()
-        XCTAssertEqual(loader.periods, [.thirtyDays], "open + becoming key = one load")
-        await loader.answer(page(.thirtyDays))
-        XCTAssertEqual(model.page?.period, .thirtyDays)
-        XCTAssertEqual(loader.periods, [.thirtyDays], "no load follows")
-        XCTAssertEqual(loader.unanswered, 0)
-        model.reload()   // a focus later
-        await settle()
-        XCTAssertEqual(loader.periods, [.thirtyDays, .thirtyDays], "a later focus is one more")
-    }
-
-    func testEveryOpenStartsOnThirtyDaysAndAFocusKeepsThePeriod() async {
-        await opened(on: .twelveMonths)
-        XCTAssertEqual(model.target, .twelveMonths)
-        model.reload()   // focus
-        await loader.answer(page(.twelveMonths))
-        XCTAssertEqual(model.target, .twelveMonths, "a focus keeps the period")
-        XCTAssertEqual(loader.periods.last, .twelveMonths)
-
-        model.prepareForOpen()
-        XCTAssertEqual(model.target, .thirtyDays, "an open resets the switch")
-        XCTAssertTrue(model.isDimmed, "12 months stays on screen, dimmed, until 30 days lands")
-        model.reload()
-        await loader.answer(page(.thirtyDays))
-        XCTAssertEqual(model.page?.period, .thirtyDays)
-        XCTAssertFalse(model.isDimmed)
-    }
-
-    /// Opened again while another period is read: that result is dropped and 30 days is read.
-    func testReopeningMidReadEndsOnThirtyDays() async {
-        await opened()
-        model.select(.twelveMonths)
-        await settle()
-        model.prepareForOpen()
-        model.reload()
-        await loader.answer(page(.twelveMonths))
-        XCTAssertEqual(model.page?.period, .thirtyDays, "the 12-month result is dropped")
-        XCTAssertEqual(loader.unanswered, 1, "30 days is read again")
-        await loader.answer(page(.thirtyDays))
-        XCTAssertEqual(model.page?.period, .thirtyDays)
+    /// Opened, and all three pages read.
+    private func opened() async {
+        model.open()
+        for _ in 0..<3 { await answerRead() }
+        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays, .twelveMonths])
         XCTAssertEqual(loader.unanswered, 0)
     }
 
-    // MARK: Never blank
+    // MARK: Opening
 
-    func testALoadNeverBlanksThePage() async {
-        await opened()
-        let before = model.page
-        model.reloadAfterChange()
+    /// The open reads 30 days, then 7 days and 12 months behind it, and stops.
+    func testAnOpenReadsThirtyThenSevenThenTwelve() async {
+        model.open()
         await settle()
         XCTAssertTrue(model.isLoading)
-        XCTAssertEqual(model.page, before, "the old page stays while the new one loads")
-        XCTAssertFalse(model.isDimmed, "same period: not dimmed")
-        await loader.answer(nil)
-        XCTAssertEqual(model.page, before, "a load that returns nothing keeps the page")
-    }
-
-    // MARK: The switch
-
-    func testTheSwitchMovesAtOnceAndThePageFollows() async {
-        await opened()
-        model.select(.sevenDays)
-        XCTAssertEqual(model.target, .sevenDays, "the switch moves at once")
-        XCTAssertEqual(model.page?.period, .thirtyDays, "the old page stays")
-        XCTAssertTrue(model.isDimmed, "and is dimmed")
-        await loader.answer(page(.sevenDays))
-        XCTAssertEqual(model.page?.period, .sevenDays)
-        XCTAssertFalse(model.isDimmed)
-    }
-
-    func testSelectingThePeriodShownDoesNothing() async {
-        await opened()
-        model.select(.thirtyDays)
-        await settle()
-        XCTAssertEqual(loader.periods, [.thirtyDays])
-    }
-
-    /// 30 → 7 → 30 quickly: ends on 30, the 7-day result dropped, no load more than the 7-day.
-    func testAQuickThereAndBackEndsOnThePeriodAsked() async {
-        await opened()
-        model.select(.sevenDays)
-        model.select(.thirtyDays)
-        XCTAssertFalse(model.isDimmed, "back on the page shown")
-        await loader.answer(page(.sevenDays))
-        XCTAssertEqual(model.page?.period, .thirtyDays, "the 7-day result is dropped")
-        XCTAssertEqual(model.target, .thirtyDays)
-        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays], "at most one extra load")
+        XCTAssertEqual(loader.periods, [.thirtyDays], "one read at a time")
+        await answerRead()
+        XCTAssertEqual(model.page?.period, .thirtyDays, "shown as soon as it lands")
+        await answerRead()
+        await answerRead()
+        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays, .twelveMonths])
+        XCTAssertEqual(model.page?.period, .thirtyDays, "the pages behind it never take the screen")
+        XCTAssertEqual(Set(model.held.keys), Set(HistoryPeriod.allCases))
+        XCTAssertFalse(model.isLoading)
         XCTAssertEqual(loader.unanswered, 0)
     }
 
-    /// A switch while another period loads: the running result is dropped and the period asked
-    /// for is read next.
-    func testASwitchDuringALoadReadsThePeriodAskedNext() async {
-        await opened()
-        model.select(.sevenDays)
+    /// A focus while the open reads adds nothing; a focus later reads nothing while the pages are
+    /// fresh.
+    func testAFocusReadsNothingWhileThePagesAreFresh() async {
+        model.open()
+        model.focus()
+        await answerRead()
+        await answerRead()
+        await answerRead()
+        model.focus()
+        await settle()
+        XCTAssertEqual(loader.periods.count, 3)
+        XCTAssertFalse(model.isLoading)
+    }
+
+    /// A chosen period always goes first: picked while 30 days reads, it is read next, ahead
+    /// of 7 days.
+    func testAChosenPeriodGoesFirst() async {
+        model.open()
+        await settle()
         model.select(.twelveMonths)
-        await loader.answer(page(.sevenDays))
-        XCTAssertEqual(model.page?.period, .thirtyDays, "7 days is no longer asked for")
-        await loader.answer(page(.twelveMonths))
+        await answerRead()
+        XCTAssertNil(model.page, "30 days is held, not shown over 12 months")
+        await answerRead()
         XCTAssertEqual(model.page?.period, .twelveMonths)
+        await answerRead()
+        XCTAssertEqual(loader.periods, [.thirtyDays, .twelveMonths, .sevenDays])
+        XCTAssertEqual(model.page?.period, .twelveMonths)
+    }
+
+    /// Every open starts on 30 days, and a closed window kept nothing.
+    func testEveryOpenStartsOnThirtyDays() async {
+        await opened()
+        model.select(.twelveMonths)
+        model.close()
+        XCTAssertNil(model.page)
+        model.open()
+        XCTAssertEqual(model.target, .thirtyDays)
+        await settle()
+        XCTAssertEqual(loader.periods.last, .thirtyDays)
+        XCTAssertEqual(loader.periods.count, 4)
+        await answerRead()
+        await answerRead()
+        await answerRead()
+    }
+
+    // MARK: Switching
+
+    /// A held page swaps in at once: no wait, no dimming, no read.
+    func testAWarmSwitchHasNoWait() async {
+        await opened()
+        model.select(.twelveMonths)
+        XCTAssertEqual(model.page?.period, .twelveMonths, "in the same turn")
+        XCTAssertFalse(model.isDimmed)
+        XCTAssertFalse(model.isLoading)
+        model.select(.sevenDays)
+        XCTAssertEqual(model.page?.period, .sevenDays)
+        await settle()
+        XCTAssertEqual(loader.periods.count, 3, "nothing read")
+    }
+
+    /// A page not held yet dims the page on screen, with the progress mark, until it lands.
+    func testAPageNotHeldDimsTheShownPage() async {
+        model.open()
+        await answerRead()
+        model.select(.twelveMonths)
+        XCTAssertEqual(model.target, .twelveMonths, "the switch moves at once")
+        XCTAssertEqual(model.page?.period, .thirtyDays)
+        XCTAssertTrue(model.isDimmed)
+        XCTAssertFalse(model.contentIsAccessible, "the 30-day figures are not read as 12 months'")
+        XCTAssertEqual(model.progressLabel, HistoryDisplay.pageLoadingText)
+        await answerRead()   // 7 days, already reading
+        XCTAssertTrue(model.isDimmed)
+        await answerRead()   // 12 months
+        XCTAssertEqual(model.page?.period, .twelveMonths)
+        XCTAssertFalse(model.isDimmed)
+        XCTAssertTrue(model.contentIsAccessible)
+        XCTAssertNil(model.progressLabel)
         XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays, .twelveMonths])
     }
 
+    /// A period asked for that cannot be read sets the switch back to the page on screen.
     func testAPeriodThatCannotBeReadSetsTheSwitchBack() async {
-        await opened()
+        model.open()
+        await answerRead()
+        await answerRead()
         model.select(.twelveMonths)
         await loader.answer(nil)
         XCTAssertEqual(model.target, .thirtyDays, "the switch returns")
         XCTAssertFalse(model.isDimmed)
-        XCTAssertEqual(model.page?.period, .thirtyDays)
-    }
-
-    // MARK: Data changes
-
-    func testDataChangesDuringALoadQueueExactlyOneMore() async {
-        await opened()
-        model.reload()
+        XCTAssertTrue(model.contentIsAccessible)
+        XCTAssertFalse(model.isLoading, "no retry loop")
         await settle()
-        model.reloadAfterChange()
-        model.reloadAfterChange()
-        model.reload()
-        await loader.answer(page(.thirtyDays))
-        XCTAssertEqual(loader.unanswered, 1, "one follow-up")
-        await loader.answer(page(.thirtyDays))
         XCTAssertEqual(loader.periods.count, 3)
-        XCTAssertEqual(loader.unanswered, 0)
-    }
-
-    // MARK: Account changes
-
-    func testAnAccountChangeEmptiesThePageAndDropsTheRunningResult() async {
-        await opened()
-        model.reloadAfterChange()
-        await settle()
-        model.accountChanged(reload: true)
-        XCTAssertNil(model.page, "the previous account's page leaves at once")
-        XCTAssertEqual(loader.cancelled, 0)
-        await settle()
-        XCTAssertEqual(loader.cancelled, 1, "the running read is cancelled")
-        await loader.answer(page(.thirtyDays, account: 0))
-        XCTAssertNil(model.page, "a result read before the change never comes back")
-        XCTAssertEqual(loader.unanswered, 1, "an open window loads again")
-        await loader.answer(page(.thirtyDays, account: 1))
-        XCTAssertEqual(model.page, page(.thirtyDays, account: 1))
-    }
-
-    func testAnAccountChangeKeepsThePeriodOfAnOpenWindow() async {
-        await opened(on: .sevenDays)
-        model.accountChanged(reload: true)
-        await settle()
-        XCTAssertEqual(loader.periods.last, .sevenDays)
-        XCTAssertEqual(model.target, .sevenDays)
-    }
-
-    /// A closed window never loads: its account change empties the page, drops the running and
-    /// the queued load, and the next open loads.
-    func testAClosedWindowsAccountChangeLoadsNothingUntilTheNextOpen() async {
-        await opened()
-        model.reloadAfterChange()
-        model.reloadAfterChange()   // a queued reload
-        await settle()
-        model.accountChanged(reload: false)
-        XCTAssertNil(model.page)
-        await loader.answer(page(.thirtyDays, account: 0))
-        XCTAssertNil(model.page, "no old result reappears")
-        XCTAssertEqual(loader.unanswered, 0, "nothing is loaded while closed")
-        await open()
-        XCTAssertEqual(loader.unanswered, 1, "the next open loads")
-        await loader.answer(page(.thirtyDays, account: 1))
-        XCTAssertEqual(model.page, page(.thirtyDays, account: 1))
-    }
-
-    /// A pass starts during a refresh and its owners are assigned while the replacement load
-    /// still waits for the refresh to end: the replacement reads after the owners, so nothing
-    /// more is owed. The read from before the pass never shows.
-    func testOwnersAssignedWhileTheReplacementWaitsOweNothing() async {
-        await opened()
-        model.reloadAfterChange()
-        await settle()
-        model.accountChanged(reload: true)          // the pass's hold starts
-        model.reloadAfterChange()                   // the owners are assigned when it ends
-        await settle()
-        XCTAssertEqual(loader.unanswered, 1, "the replacement waits for the cancelled read")
-        await loader.answer(page(.thirtyDays, account: 0))
-        XCTAssertNil(model.page, "the read from before the pass never shows")
-        await loader.answer(page(.thirtyDays, account: 1))
-        XCTAssertEqual(model.page, page(.thirtyDays, account: 1))
-        XCTAssertEqual(loader.periods.count, 3, "no load more")
-        XCTAssertEqual(loader.unanswered, 0)
-        XCTAssertEqual(loader.mostAtOnce, 1)
-    }
-
-    /// The rows change after the replacement started reading: one more load, after it. Its page
-    /// shows meanwhile, then the later one.
-    func testAChangeAfterTheReplacementStartedReadingOwesOneLoad() async {
-        await opened()
-        model.reloadAfterChange()
-        await settle()
-        model.accountChanged(reload: true)
-        await loader.answer(page(.thirtyDays, account: 0))
-        XCTAssertNil(model.page)
-        XCTAssertEqual(loader.unanswered, 1, "the replacement reads")
-        model.reloadAfterChange()
-        await loader.answer(page(.thirtyDays, account: 1))
-        XCTAssertEqual(model.page, page(.thirtyDays, account: 1), "the replacement's page shows meanwhile")
-        await loader.answer(page(.thirtyDays, account: 2))
-        XCTAssertEqual(model.page, page(.thirtyDays, account: 2))
-        XCTAssertEqual(loader.periods.count, 4)
-        XCTAssertEqual(loader.unanswered, 0)
-        XCTAssertEqual(loader.mostAtOnce, 1)
-    }
-
-    // MARK: Closing (round 3)
-
-    /// Closed with work queued and no account change: the running read is dropped, the queued
-    /// period never starts, and the next open is exactly one `30 days` load.
-    func testClosingDropsQueuedWorkAndTheNextOpenLoadsThirtyDaysOnce() async {
-        await opened()
-        model.select(.sevenDays)
         model.select(.twelveMonths)
-        await settle()
-        model.close()
-        await settle()
-        XCTAssertEqual(loader.cancelled, 1, "the running read is cancelled")
-        await loader.answer(page(.sevenDays))
-        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays], "nothing more starts while closed")
-        XCTAssertEqual(loader.unanswered, 0)
-        XCTAssertEqual(model.page?.period, .thirtyDays)
-        await open()
-        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays, .thirtyDays], "one 30-day load")
-        await loader.answer(page(.thirtyDays))
-        XCTAssertEqual(loader.unanswered, 0)
-        XCTAssertFalse(model.isLoading)
+        await answerRead()
+        XCTAssertEqual(loader.periods.count, 4, "asked for again: read again")
+        XCTAssertEqual(model.page?.period, .twelveMonths)
     }
 
-    /// Closed during a year's read and opened again before that read returns: the new `30 days`
-    /// load starts only once the year's read has ended, whose page never shows. One load at a
-    /// time throughout.
-    func testAQuickReopenWaitsForTheCancelledRead() async {
-        await opened()
-        model.select(.twelveMonths)
-        await settle()
-        model.close()
-        await open()
-        XCTAssertEqual(loader.periods, [.thirtyDays, .twelveMonths], "nothing new while the year still reads")
+    /// A page behind that cannot be read neither spins nor moves the switch; the next one is
+    /// read, and a focus tries it again.
+    func testANilBackgroundResultDoesNotSpinOrSwitch() async {
+        model.open()
+        await answerRead()
+        await loader.answer(nil)   // 7 days
         XCTAssertEqual(model.target, .thirtyDays)
-        await loader.answer(page(.twelveMonths))
-        XCTAssertEqual(model.page?.period, .thirtyDays, "the year's page never shows")
-        XCTAssertEqual(loader.periods, [.thirtyDays, .twelveMonths, .thirtyDays], "then exactly one 30-day load")
-        await loader.answer(page(.thirtyDays, account: 1))
-        XCTAssertEqual(model.page, page(.thirtyDays, account: 1))
-        XCTAssertFalse(model.isLoading)
-        XCTAssertEqual(loader.unanswered, 0)
-        XCTAssertEqual(loader.mostAtOnce, 1)
-    }
-
-    /// The same with an account change in an open window: the new account's load waits for the
-    /// cancelled read, and the old account's page never comes back.
-    func testAnAccountChangeWaitsForTheCancelledRead() async {
-        await opened()
-        model.select(.twelveMonths)
-        await settle()
-        model.accountChanged(reload: true)
-        await settle()
-        XCTAssertNil(model.page)
-        XCTAssertEqual(loader.periods, [.thirtyDays, .twelveMonths])
-        await loader.answer(page(.twelveMonths, account: 0))
-        XCTAssertNil(model.page, "the old account's year never shows")
-        XCTAssertEqual(loader.periods, [.thirtyDays, .twelveMonths, .twelveMonths], "one load of the period asked for")
-        await loader.answer(page(.twelveMonths, account: 1))
-        XCTAssertEqual(model.page, page(.twelveMonths, account: 1))
-        XCTAssertEqual(loader.unanswered, 0)
-        XCTAssertEqual(loader.mostAtOnce, 1)
-    }
-
-    // MARK: A choice taken back is not a refresh (round 3)
-
-    /// A focus refresh of 30 days runs; 7 days, then back to 30: the refresh answers it, and
-    /// nothing reads again.
-    func testAChoiceTakenBackDuringARefreshReadsNothingMore() async {
-        await opened()
-        model.reload()
-        await settle()
-        model.select(.sevenDays)
-        model.select(.thirtyDays)
-        await loader.answer(page(.thirtyDays))
-        XCTAssertEqual(loader.periods, [.thirtyDays, .thirtyDays])
-        XCTAssertEqual(loader.unanswered, 0, "no trailing read")
-        XCTAssertFalse(model.isDimmed)
-    }
-
-    /// From idle: 30 → 7 → 12 months → 30. Only 7 days was ever started; it is dropped, and
-    /// nothing reads after it.
-    func testThereAndBackThroughTwoPeriodsReadsOnlyWhatWasStarted() async {
-        await opened()
-        model.select(.sevenDays)
-        model.select(.twelveMonths)
-        model.select(.thirtyDays)
-        await loader.answer(page(.sevenDays))
-        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays])
-        XCTAssertEqual(loader.unanswered, 0, "no trailing read")
         XCTAssertEqual(model.page?.period, .thirtyDays)
+        await answerRead()         // 12 months
+        await settle()
+        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays, .twelveMonths], "7 days is not read again by itself")
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNil(model.held[.sevenDays])
+        model.focus()
+        await answerRead()
+        XCTAssertEqual(loader.periods.last, .sevenDays)
+        XCTAssertNotNil(model.held[.sevenDays])
     }
 
-    /// The same, with the rows changed meanwhile: exactly one refresh of the period asked for.
-    func testThereAndBackWithChangedRowsRefreshesOnce() async {
+    // MARK: Stale pages
+
+    /// New rows make all three pages stale; they stay on screen and are read again quietly, the
+    /// one shown first.
+    func testNewRowsReadAllThreeAgainShownFirst() async {
         await opened()
-        model.select(.sevenDays)
-        model.reloadAfterChange()
         model.select(.twelveMonths)
-        model.select(.thirtyDays)
-        await loader.answer(page(.sevenDays))
-        XCTAssertEqual(loader.periods, [.thirtyDays, .sevenDays, .thirtyDays])
-        await loader.answer(page(.thirtyDays))
+        let before = model.page
+        model.recordsChanged()
+        XCTAssertEqual(model.page, before, "the page stays")
+        XCTAssertFalse(model.isDimmed, "quietly")
+        XCTAssertEqual(model.stale, Set(HistoryPeriod.allCases))
+        for _ in 0..<3 { await answerRead(account: 2) }
+        XCTAssertEqual(Array(loader.periods.suffix(3)), [.twelveMonths, .thirtyDays, .sevenDays])
+        XCTAssertEqual(model.page, page(.twelveMonths, account: 2))
+        XCTAssertEqual(model.stale, [])
+        XCTAssertEqual(model.held[.sevenDays], page(.sevenDays, account: 2))
+    }
+
+    /// Rows that change while a page reads leave that page stale: exactly one more read of it,
+    /// however many changes came.
+    func testAChangeDuringAReadOwesExactlyOneMore() async {
+        await opened()
+        model.recordsChanged()
+        await settle()
+        XCTAssertEqual(loader.periods.last, .thirtyDays)
+        model.recordsChanged()
+        model.recordsChanged()
+        model.focus()
+        for _ in 0..<4 { await answerRead() }
+        await settle()
+        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.thirtyDays, .thirtyDays, .sevenDays, .twelveMonths])
         XCTAssertEqual(loader.unanswered, 0)
+        XCTAssertFalse(model.isLoading)
     }
 
-    // MARK: What VoiceOver reads (round 3)
-
-    /// While the page on screen is another period's, its content is hidden from accessibility
-    /// and the progress mark speaks the loading words; restored when the page lands or the
-    /// period cannot be read.
-    func testADimmedPageIsHiddenFromAccessibility() async {
+    /// Review case 2: owners assigned while the read waits for the owner pass are read by it;
+    /// the read starts only when the pass clears, and nothing is read twice.
+    func testAChangeWhileTheReadWaitsIsReadByIt() async {
         await opened()
-        XCTAssertTrue(model.contentIsAccessible)
-        XCTAssertNil(model.progressLabel)
+        loader.holding = true
+        model.recordsChanged()
+        await settle()
+        XCTAssertEqual(loader.waitingToPick, 1)
+        model.recordsChanged()   // owners assigned during the pass
+        model.recordsChanged()
+        await loader.release()
+        for _ in 0..<3 { await answerRead() }
+        await settle()
+        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.thirtyDays, .sevenDays, .twelveMonths])
+        XCTAssertEqual(loader.unanswered, 0)
+        XCTAssertEqual(loader.emptyPicks, 0)
+    }
+
+    /// A choice made while the read waits for the owner pass: the period is picked when the pass
+    /// clears, so what is wanted then is read first.
+    func testThePeriodIsPickedWhenTheReadStarts() async {
+        model.open()
+        await settle()
+        loader.holding = true
+        await answerRead()
+        XCTAssertEqual(loader.waitingToPick, 1, "7 days' read waits")
         model.select(.twelveMonths)
-        XCTAssertFalse(model.contentIsAccessible, "the 30-day figures are not read as 12 months'")
-        XCTAssertEqual(model.progressLabel, HistoryDisplay.pageLoadingText)
-        await loader.answer(page(.twelveMonths))
-        XCTAssertTrue(model.contentIsAccessible)
-        XCTAssertNil(model.progressLabel)
+        await loader.release()
+        XCTAssertEqual(loader.periods, [.thirtyDays, .twelveMonths], "the year is read first, as asked")
+        await answerRead()
+        XCTAssertEqual(model.page?.period, .twelveMonths)
+        await answerRead()
+        XCTAssertEqual(loader.periods, [.thirtyDays, .twelveMonths, .sevenDays])
+    }
+
+    /// A new local day makes all three stale; a focus on the same day reads nothing.
+    func testANewDayMakesThePagesStale() async {
+        await opened()
+        model.focus()
+        await settle()
+        XCTAssertEqual(loader.periods.count, 3)
+        day = day.addingTimeInterval(86_400)
+        model.focus()
+        for _ in 0..<3 { await answerRead() }
+        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.thirtyDays, .sevenDays, .twelveMonths])
+        day = day.addingTimeInterval(86_400)
+        model.checkDay()   // a wake
+        await settle()
+        XCTAssertEqual(loader.periods.count, 7)
+        for _ in 0..<3 { await answerRead() }
+    }
+
+    func testAClosedWindowReadsNothing() async {
+        await opened()
+        model.close()
+        model.recordsChanged()
+        model.checkDay()
+        model.focus()
+        model.accountChanged()
+        await settle()
+        XCTAssertEqual(loader.periods.count, 3)
+        XCTAssertNil(model.page)
+        XCTAssertTrue(model.held.isEmpty)
+    }
+
+    // MARK: Account changes and closing
+
+    /// An account change empties the screen and all three pages at once; the period stays; a
+    /// read from before it never comes back.
+    func testAnAccountChangeEmptiesAllThree() async {
+        await opened()
         model.select(.sevenDays)
-        XCTAssertFalse(model.contentIsAccessible)
-        await loader.answer(nil)
-        XCTAssertTrue(model.contentIsAccessible, "restored when the period cannot be read")
-        XCTAssertNil(model.progressLabel)
+        model.recordsChanged()
+        await settle()
+        model.accountChanged()
+        XCTAssertNil(model.page, "the previous account's page leaves at once")
+        XCTAssertTrue(model.held.isEmpty, "and so do the pages behind it")
+        XCTAssertEqual(model.target, .sevenDays, "the period stays")
+        await settle()
+        XCTAssertEqual(loader.cancelled, 1, "the running read is cancelled")
+        await loader.answer(page(.sevenDays, account: 0))
+        XCTAssertNil(model.page, "a result read before the change never comes back")
+        await answerRead(account: 1)
+        XCTAssertEqual(model.page, page(.sevenDays, account: 1))
+        await answerRead(account: 1)
+        await answerRead(account: 1)
+        XCTAssertEqual(Array(loader.periods.suffix(3)), [.sevenDays, .thirtyDays, .twelveMonths])
+        XCTAssertEqual(model.held[.twelveMonths], page(.twelveMonths, account: 1))
+    }
+
+    /// Review case 1: the account changes while the year reads, then 7 days is picked while the
+    /// cancelled read finishes. The next read is 7 days, for the new account, once the cancelled
+    /// one has ended: never the obsolete year first, never two at once.
+    func testASwitchWhileACancelledYearFinishes() async {
+        model.open()
+        await answerRead()
+        await answerRead()
+        await settle()
+        XCTAssertEqual(loader.periods.last, .twelveMonths)
+        model.accountChanged()
+        model.select(.sevenDays)
+        await settle()
+        XCTAssertEqual(loader.periods.count, 3, "nothing new until the cancelled read ends")
+        await loader.answer(page(.twelveMonths, account: 0))
+        XCTAssertNil(model.held[.twelveMonths])
+        XCTAssertEqual(loader.periods.last, .sevenDays)
+        await answerRead(account: 1)
+        XCTAssertEqual(model.page, page(.sevenDays, account: 1))
+        await answerRead(account: 1)
+        await answerRead(account: 1)
+        XCTAssertEqual(Array(loader.periods.dropFirst(3)), [.sevenDays, .thirtyDays, .twelveMonths])
+    }
+
+    /// Closed mid-read and opened again: the next read waits for the cancelled one, and reads
+    /// 30 days.
+    func testAQuickReopenWaitsForTheCancelledRead() async {
+        model.open()
+        await settle()
+        model.close()
+        model.open()
+        await settle()
+        XCTAssertEqual(loader.periods, [.thirtyDays])
+        await loader.answer(page(.thirtyDays, account: 0))
+        XCTAssertNil(model.page, "the dropped read's result is not shown")
+        await answerRead(account: 1)
+        XCTAssertEqual(model.page, page(.thirtyDays, account: 1))
+        await answerRead()
+        await answerRead()
     }
 }
