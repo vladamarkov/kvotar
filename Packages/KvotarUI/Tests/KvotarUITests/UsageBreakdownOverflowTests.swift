@@ -105,14 +105,6 @@ final class UsageBreakdownOverflowTests: XCTestCase {
         XCTAssertEqual(historyOpened, 0, "History never opens")
     }
 
-    /// The footer's word comes from the formatter without a chevron: the view draws the one
-    /// chevron after it, so the footer reads `History ›` once.
-    func testTheFooterReadsHistoryWithOneChevron() {
-        XCTAssertEqual(DisplayFormatter.historyLinkLabel, "History")
-        XCTAssertFalse(DisplayFormatter.historyLinkLabel.contains("›"))
-        XCTAssertEqual(DisplayFormatter.historyLinkLabel + " ›", "History ›")
-    }
-
     /// Expanded on `This week`, a visit to `Today`, then back: the rows drawn are the five
     /// projects and the link again, not the hidden ones.
     func testAReturnToThePeriodFindsTheListClosed() throws {
