@@ -326,9 +326,9 @@ What this Mac recorded in the period, for the live account
    Claude has no app rows.
 3. **`PROJECTS · TOKENS`,** then the five projects with the most tokens, largest first.
 4. **Model rows** under each project, on `5-hour` and `Today` only.
-5. **`N more projects`** when projects are hidden. On `Today` it is the existing link to History
-   for that day ([popover](popover.md#links-to-history)). In every other period it expands the
-   list in place, because History's project view takes a single day.
+5. **`N more projects`** when projects are hidden. In every period, `Today` included, it expands
+   the list in place; History's page has no single-day project view to open
+   ([History v2](history-v2.md#what-goes-away)).
 6. **The [Elsewhere row](#the-elsewhere-row),** in the period it measures.
 
 Rules:

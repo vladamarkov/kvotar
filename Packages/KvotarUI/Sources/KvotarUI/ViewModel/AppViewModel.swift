@@ -222,9 +222,8 @@ public final class AppViewModel: ObservableObject {
     public var onRecheck: ((Tool) -> Void)?
 
     /// Opens the History window (STEP_109). Injected by the composition root, which also closes
-    /// the popover — the view layer stays window-free. A `nil` destination is the ordinary
-    /// opening (Summary · All); a destination sends the reader to one provider's own local day
-    /// (STEP_178).
+    /// the popover — the view layer stays window-free. The footer passes `nil`; the window opens
+    /// the History page on `30 days` whatever is passed (docs/spec/history-v2.md, "The period").
     public var onOpenHistory: ((HistoryDestination?) -> Void)?
 
     /// Per-tool menu-bar slots; `nil` = undetected (no credentials AND no JSONL) — the tool
@@ -661,8 +660,9 @@ public final class AppViewModel: ObservableObject {
     public func openPlanCheck() { onOpenPlanCheck?(activeTab) }
 
 
-    /// `N more projects ›` — opens History on this tool's own local day, at the project
-    /// breakdown. The day is the one the section is describing, taken from the report itself so
+    /// Opened History on this tool's own local day, at the project breakdown, for `N more
+    /// projects ›` on `Today`; that link now expands in place, so nothing calls this. It goes
+    /// with the old History in step E of docs/spec/history-v2.md. The day is the one the section is describing, taken from the report itself so
     /// the click and the numbers above it can never name different days; with no report yet it
     /// falls back to the current local day. Same rule as the report's own boundary arithmetic:
     /// calendar days, never `+ 86 400 s` (`LocalDayPolicy`).

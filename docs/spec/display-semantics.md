@@ -96,6 +96,7 @@ one hover away. (D-97)
 | "Since you last looked" line | Movement, named | `13% burned`, `2% returned` | `DeltaLine.deltaToken` |
 | History quota chart, window rows, and the Weekly recap's weekly lines | Used; 100 % at the top on the chart | `Ended at 87% used`, `43% used`, `reached the limit` | `HistoryDisplay+Quota.swift`; `HistoryDisplay+Recap.swift`: `recapLimit` |
 | Plan check heading, evidence, week bars and request readings | Used; a record of consumption, every value labelled | `95% was used`, `100% used`, `the weekly limit read 100%` | `PlanCheckDisplay` |
+| History page: limits, headline and coverage | Used; a record of consumption, every value labelled in words, no chart | `Highest reading 81%`, `Week ending Dec 17: 81%`, `Claude’s weekly limit ended at 81% on Dec 17` | `HistoryDisplay+Page*.swift` |
 | History critical observations | Left | `At risk · 3:34 pm` → `8% left` | `HistoryDisplay.observationRow` |
 | CLI `status`, human column | Left, bare number | `CL  Healthy       42%  resets in 1h52m · 12s ago` | `Packages/KvotarCLI/Sources/KvotarCLI/Status.swift` |
 | CLI `status --json` | Used, as `utilization_pct` | — | same; a machine contract, unchanged |
@@ -107,7 +108,9 @@ consumption keeps its own word and says which it is.
 **The History exception.** The quota chart shows consumption ending at a limit, so its axis and
 copy read `% used` and every value is labelled. No chart mixes the two, and History never prints an
 unlabelled percentage. (`HistoryDisplay+Quota.swift`, type comment; `HistoryExperience.swift`) The
-Plan check's week bars follow the same exception: recorded use, labelled `% used`.
+Plan check's week bars follow the same exception: recorded use, labelled `% used`. The History
+page that replaces the window's modes ([History v2](history-v2.md#the-limits-table)) has no
+chart: each percentage is a highest or last reading, named as one in the words around it.
 
 Tests: `ExplanationRegistryTests.testBridgeLineReadsLeftThenUsed`,
 `UserNotificationPresenterTests.testNoBodyContainsPercentUsed` and the `…SaysLeft` /
@@ -185,7 +188,9 @@ machine: which state applies is decided in [state](state.md).
 - **Provider accents are not status colours.** Claude blue and Codex teal mark which tool a bar or
   tag belongs to (History, first-run window). Green, amber and red mean calm, attention and critical
   everywhere. (`Theme.accent`;
-  `Packages/KvotarUI/Sources/KvotarUI/Views/History/HistoryTheme.swift`)
+  `Packages/KvotarUI/Sources/KvotarUI/Views/History/HistoryTheme.swift`) The History page uses
+  their dark values for the tool names, fixed: the page is dark on every Mac
+  (`HistoryPageTheme`; [History v2](history-v2.md#the-look)).
 - **The plan badge is neutral.** It names the plan and asserts nothing about health, credits or
   freshness. (`Theme.badge`)
 - **Contrast** of each tinted fill against its own hue is pinned by `ThemeContrastTests`.

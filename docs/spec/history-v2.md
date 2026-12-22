@@ -1,14 +1,15 @@
 ---
-summary: Agreed next version of the History window — one page with a period switch, a headline, a Limits table and a Work table for Claude and Codex side by side, and a link to Plan Check. Not built. Lists what the page shows, the counting rules, what goes away and the build steps.
+summary: Agreed next version of the History window — one page with a period switch, a headline, a Limits table and a Work table for Claude and Codex side by side, and a link to Plan Check. Built through step D (the window shows the page); step E, the removal, is not. Lists what the page shows, the counting rules, what goes away and the build steps.
 read_when: Building or changing the one-page History window, its period switch, headline, Limits or Work tables, its look, or the links into History; deciding whether a fact belongs in History, the popover or Plan Check.
 ---
 
 # History window v2
 
-Agreed 20 December 2026. **Not built.** This page defines the target behavior. The
-[History window](history.md) page documents the window as it is today and stays the rule for the
-code until the last step below lands. Where the two differ, this page is the target. When the last
-step lands, this page replaces `history.md` and is renamed to it.
+Agreed 20 December 2026. **Built through step D:** the window shows this page. The
+[History window](history.md) page documents the four modes the window showed before; their code
+stays, unreached, until step E removes it, and `history.md` stays the rule for that code until then.
+Where the two differ, this page wins. When step E lands, this page replaces `history.md` and is
+renamed to it.
 
 This work sits on top of the plan check ([stops, past readings and the plan check](stops-and-plan-check.md))
 and its [next version](plan-check-v2.md), both on the main branch.
@@ -16,7 +17,9 @@ and its [next version](plan-check-v2.md), both on the main branch.
 **Built so far:** step A, the limit facts for a date range (`HistoryLimitFacts`), step B, the
 work facts for a date range with where a tool's local records start (`HistoryWorkFacts`), and
 step C, the display model that holds every string of the page (`HistoryPage`, built by
-`HistoryDisplay.page`). Nothing on screen has changed.
+`HistoryDisplay.page`), and step D, the window that shows it (`HistoryPageView`,
+`HistoryPageViewModel`), with the popover's `History ›` footer and `N more projects` expanding in
+place on `Today`. The old modes' code is still in the app, unreached (step E).
 
 ## Questions for owner
 
@@ -83,11 +86,29 @@ column and reads `No local work` in the Work table's first row; its other Work r
 tool with local work and no limit facts keeps its column and reads `No limit readings for these
 dates` in the Limits table's first row.
 
-The window opens and lives as it does today
+The window opens and lives as it did before
 ([History window](history.md#opening-and-living)): one window, closing hides it, every open and
 every focus reloads, a load never blanks the page, an account change empties it. The loading and
 empty lines keep their words. Whose history is shown follows the one-account-per-tool rule
-unchanged ([History window](history.md#the-30-day-report)).
+unchanged ([History window](history.md#the-30-day-report)). (`HistoryWindowController`,
+`HistoryPageViewModel`)
+
+- **One load at a time.** An open that finds the window focusing at once is one load; a later
+  focus is one more. A reload asked while a load of the same period and the same account runs is
+  answered by that load. A change to the rows, or another period, queues exactly one load after
+  the running one.
+- **An account change empties the page at once,** open window or not, and nothing read before it
+  comes back. An open window loads again on the same period; a closed one loads nothing until its
+  next open. A pass that holds local reads for a first account does the same at its start.
+- **One account per tool on one page.** The limit facts and the work facts are read in two
+  transactions; the page is kept only when both name the same account for each tool and a look
+  after them still does. Otherwise it is read again, up to four times, then nothing new is shown
+  (`HistoryReportReader.pageFacts`).
+- **Size.** It opens at 860 × 640 pt and keeps the size and place it was left at. The smallest is
+  560 × 420 pt; there every line wraps inside its cell and nothing is cut short. Under the header
+  the whole page scrolls as one.
+- **The Plan Check link** opens the Plan Check window in its ordinary opening. History stays open
+  behind it.
 
 ## The period
 
@@ -97,7 +118,13 @@ unchanged ([History window](history.md#the-30-day-report)).
   the page is read at midnight exactly. Reason: a period of 30 × 24 hours touches 31 dates, and
   the page would then say `31 active days` under `30 days`.
 - **Dates shown once,** in the eyebrow: `Last 30 days · Nov 20 – Dec 19, 2026`.
-- **Every ordinary open starts on `30 days`.** The choice is not saved.
+- **Every ordinary open starts on `30 days`,** from the menu item and from the popover's footer
+  alike. A focus keeps the period. The choice is not saved.
+- **The switch moves at once.** While the other period is read, the page on screen stays, drawn at
+  45 % opacity, with a small progress mark beside the switch; the new page and its period replace
+  it together. A period that could not be read sets the switch back to the page on screen. Going
+  back to the period on screen before the read lands reads nothing more, and the other result is
+  dropped.
 - **Changing the period reads the record again.** It never changes a fact; it only selects dates.
 
 ## One record, many dates
@@ -426,6 +453,7 @@ Dark on every Mac. The window keeps its title bar; everything under it uses thes
 | Tool names | Claude `#6FB0EE`, Codex `#5EC4B6`: the dark values of the app's two tool colours (`Theme.claudeAccent`, `Theme.codexAccent`), fixed, not following the system appearance |
 | The Plan Check link | The text colour, never a tool's colour |
 | Type | The system monospaced font for the eyebrow, headline, labels and values; the system font for the title and the switch. Headline 31 pt semibold; values 15 pt; the token figure 20 pt semibold; labels and notes 13 pt |
+| Contrast (measured) | WCAG ratio on the page, on a panel, and under the glow at its brightest: text 18.4 / 17.5 / 15.2; secondary 12.1 / 11.5 / 10.0; notes 7.9 / 7.5 / 6.5; eyebrow 12.3 / 11.7 / 10.2; Claude 8.6 / 8.2 / 7.1; Codex 9.5 / 9.0 / 7.8. Every pair passes 4.5 : 1 (`HistoryPageThemeTests`) |
 
 Nothing on the page carries meaning by colour alone. There is no picture and no decoration.
 
@@ -484,8 +512,8 @@ The popover's footer label becomes `History ›`, which settles the open label r
 | A running week ended by a stored one that never started | Where Kvotar stored weekly windows from a stretch that had not started, a week that was still running can be shown as ended at the first of those readings | None scheduled |
 | An old reading that fits no known limit | A reading saved without its window's length, whose reset is too far ahead for the length worked out, is left out even at 100 %: its limit cannot be named | None scheduled |
 | The plan in an account's first hour | When the very first hour Kvotar watched an account holds both its first 100 % and a plan change, the plan at that hit is shown as not known once the hour's readings are cleaned up. Where an earlier reading from just before that hour names another plan, the hit can show that earlier plan | None scheduled |
-| Speed | The account's whole record of limits is read for every period. On a made-up year of two-minute readings, one tool, in a debug build, each period takes 1.3 to 1.7 seconds, and 4.6 where a year of moving resets was half saved without widths. It grows with the record. No release build was timed | Time a release build with both tools before the page uses it |
-| Contrast of the dark look | Not measured | Check the text colours against the background in step D |
+| Speed | The account's whole record of limits is read for every period. A release build reading both tools from a realistic made-up year (per tool 122,640 polls, 200,020 requests, 2,007 sessions) took, median of five: `7 days` 0.50 s before the step-D read changes and 0.42 s after, `30 days` 0.58 and 0.48 s, `12 months` 1.59 and 1.02 s. What is left at `7 days` and `30 days` is the limits read, about 0.2 s per tool. A stress year with a reading run for every poll took 3.5, 4.4 and 14.0 s before, and was not timed again. It grows with the record (`HistoryPageSpeedTests`, opt-in) | Bound the deadline matching of the window building to the windows that can end near each reading |
+| A stale page during a switch | The coordinator moves its account counter, resets and tells History in that order, so a page of the previous account can stay on screen until the account change empties it. A mixed page is never shown | None scheduled |
 | A monthly limit with no month in the period | An account whose only limit is monthly and whose last month ended before the period shows no `Monthly limit` row, so nothing on the page says it has one | None scheduled |
 
 ## How it lands
@@ -526,10 +554,13 @@ network request, a migration or a command.
 
 - **Built.** `HistoryWorkFacts`, one per tool, read by `HistoryReportReader.workFacts` from
   `SQLiteStore.readHistoryWork`.
-- **The popover's own report.** The cells are read and folded as every period of the
-  [Usage breakdown](usage-breakdown.md#by-project) is (`SQLiteStore.dailyLocalRead`,
-  `DailyLocalReportReader.fold`), so the popover and History agree on a project's tokens for the
-  same dates.
+- **The popover's own report.** The cells are folded as every period of the
+  [Usage breakdown](usage-breakdown.md#by-project) is (`DailyLocalReportReader.fold`), so the
+  popover and History agree on a project's tokens for the same dates. History reads them, the
+  sessions and the day totals in one grouped pass over the period's requests
+  (`SQLiteStore.historyCells`); the popover's `dailyLocalRead` is unchanged. The earlier read, a
+  `dailyLocalRead` per day, is kept as the test reference, and `HistoryWorkOnePassTests` proves the
+  two give the same facts for every period, owner case and time zone.
 - **One moment.** The owner, where the records start, the period, its days and the range before are
   read in one database transaction. A sweep that stores old requests meanwhile cannot make one day
   larger than the period.
@@ -564,9 +595,17 @@ network request, a migration or a command.
 
 ### Step D — the window
 
+- **Built.** `HistoryPageView` prints the page in `HistoryPageTheme`'s fixed look;
+  `HistoryPageViewModel` holds the page, the period asked for and the load rules;
+  `HistoryWindowController` hosts them in a dark window. `PollCoordinator.historyPage(period:)`
+  reads both tools under one `now` and the current calendar, behind the same owner-pass wait and
+  account checks as before, through `HistoryReportReader.pageFacts`.
 - The view is new; the controller, the reload rules and the account-change rule are kept.
-- Proof: pictures of the page from the snapshot harness on synthetic fixtures, for each period,
-  for one tool and two, and for the partial and empty cases.
+- Proof: `HistoryPageSnapshots` draws every case at 860 × 640, at full height at 860 and 560 pt
+  wide, and the longest at 560 × 420, plus the switch mid-read and the first read; with
+  `KVOTAR_SNAPSHOT_DIR` set it writes the pictures. `HistoryPageThemeTests` pins the look and its
+  contrast; `HistoryPageViewModelTests`, `HistoryWindowControllerTests`, `HistoryPageFactsTests`
+  and the coordinator's History page tests pin the loads.
 - Done when the old modes can no longer be reached, both doors (the menu item and the popover
   footer) open the page on `30 days`, and `N more projects` on `Today` expands in place.
 

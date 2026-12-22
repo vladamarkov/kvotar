@@ -22,13 +22,12 @@ read_when: Changing PopoverView, ClaudePopoverContent, CodexPopoverContent, Stat
 
 ## Decided
 
-The maintainer ruled on these on 2026-10-04. The code does not follow them yet; each has a row in
-*Known gaps* below, which a later agreed issue closes.
+The maintainer ruled on these on 2026-10-04. Where the code does not follow one yet, it has a row
+in *Known gaps* below, which a later agreed issue closes.
 
-1. **The History footer gets a label that matches what it opens.** Today it reads
-   `History · last 30 days` but opens History's weekly recap, which is about completed weeks; the
-   text predates the recap. Reason: a link must say where it goes.
-   (`PopoverFooterView`)
+1. **The History footer gets a label that matches what it opens.** Built: it reads `History ›`
+   and opens the History page on `30 days` ([History v2](history-v2.md#the-page)). Reason: a link
+   must say where it goes. (`PopoverFooterView`, `DisplayFormatter.historyLinkLabel`)
 2. **Delete the dead builders and the tests that pin them**, beyond those already in
    [display semantics' Dead builders row](display-semantics.md#known-gaps): `offMachineLive`,
    `modelRows`, `modelTokenSum` and `totalTokens` draw nothing since the current section order shipped, and the `PillView`
@@ -252,7 +251,7 @@ In the content phase each tab stacks its sections in this order, with no gaps be
 | 4 | `Usage breakdown` disclosure, open by default | Always | [Usage breakdown](usage-breakdown.md); layout notes here |
 | 5 | `Estimated token value` disclosure, closed by default | Always, every plan | Layout here; rows and note [estimated value](estimated-value.md#the-value-note) |
 | 6 | Credits: `Usage credits` disclosure (Claude) or `Credits / spend` (Codex) | When the reading carries a credits object (Claude), or the Codex plan is `enterprise` | [Credits and monthly limits](credits-and-monthly-limits.md#the-usage-credits-card-claude) |
-| 8 | The footer: `History · last 30 days ›` | Always | This page, below |
+| 8 | The footer: `History ›` | Always | This page, below |
 
 (`Packages/KvotarUI/Sources/KvotarUI/Views/ClaudePopoverContent.swift`,
 `Packages/KvotarUI/Sources/KvotarUI/Views/CodexPopoverContent.swift`, `PopoverView`)
@@ -462,9 +461,9 @@ What the usage breakdown shows, in which period and with which cards, is
 7. `PROJECTS · TOKENS` in the small-caps sub-heading style, then up to five projects: name (the
    full path in the tooltip), tokens, and on `5-hour` and `Today` their model rows indented
    beneath.
-8. `N more projects ›` in action blue when projects are hidden: on `Today` a link (see *Links to
-   History*); in every other period it opens the hidden rows in place and disappears. The
-   expansion closes when the period changes.
+8. `N more projects ›` in action blue when projects are hidden: in every period, `Today`
+   included, it opens the hidden rows in place and disappears. The expansion closes when the
+   period changes.
 9. The `Elsewhere` row, in the period whose window it measures: a small hatched chip, the label
    and the estimate (`≈4% of limit (est.)`, `≈$12.40 (est.)`, `—`).
 
@@ -566,24 +565,22 @@ Tests: `DisplayFormatterLocalActivityTests`, `DisplayFormatterElsewhereRowTests`
 
 ## Links to History
 
-Both links close the active surface (popover or app window) before History opens.
-(`App/AppDelegate.swift`: `viewModel.onOpenHistory`)
+The footer is the popover's one link to History. It closes the active surface (popover or app
+window) before History opens. (`App/AppDelegate.swift`: `viewModel.onOpenHistory`)
 
-- **The footer** is one band on the chrome band, in supporting text: `History · last 30 days`
-  with a chevron, one button with its own hit and hover area, darker blue under the pointer
-  (`PopoverFooterView`). It sits inside the scroll body, also on the loading and idle cards, and
-  not under a setup card or the welcome. `History` opens History with no destination, which today
-  is the weekly recap (`AppViewModel.openHistory`; `HistoryViewModel.prepareForOpen`); its label is
-  to change (Decided 1). The footer holds no Plan Check link: the plan row below the limits opens
-  Plan Check on that tool's page when the window is closed; an open or minimised window is brought
-  forward as it is ([Plan Check v2](plan-check-v2.md#implementation-status), ruling 37).
-- **`N more projects ›` on `Today`** opens History on this tool's local day, at the project
-  breakdown. The day is the one the section's report describes, so the click and the numbers
-  above it cannot name different days; with no report it is today.
-  (`AppViewModel.openProjectHistory`) In every other period the same label expands the list in
-  place and opens nothing.
+- **The footer** is one band on the chrome band, in supporting text: `History ›`, the word from
+  `DisplayFormatter.historyLinkLabel` and one chevron drawn by the view, one button with its own
+  hit and hover area, darker blue under the pointer (`PopoverFooterView`). It sits inside the
+  scroll body, also on the loading and idle cards, and not under a setup card or the welcome. It
+  opens the History page on `30 days`, as the menu item does (`AppViewModel.openHistory`;
+  `HistoryWindowController.show`). The footer holds no Plan Check link: the plan row below the
+  limits opens Plan Check on that tool's page when the window is closed; an open or minimised
+  window is brought forward as it is ([Plan Check v2](plan-check-v2.md#implementation-status),
+  ruling 37).
+- **`N more projects ›`** opens nothing: on every period, `Today` included, it expands the list in
+  place ([Usage breakdown](usage-breakdown.md#by-project)).
 
-Where each lands and what History shows there is [History window](history.md)'s.
+What History shows is [History v2](history-v2.md#the-page)'s.
 
 ## Palette
 
@@ -608,7 +605,8 @@ follows the Mac's appearance, with no appearance setting. What the status hues m
   `testChromeBandTextIsSupportingNotTertiary`, `testEachTintCarriesItsOwnText`,
   `testTabUnderlineIsNeutralAndVisible`, `testEveryTokenResolvesDifferentlyInDarkMode` and the
   rest). Change a fill and its text together.
-- The menu bar uses system colours instead; History has its own palette (`HistoryTheme`).
+- The menu bar uses system colours instead; History has its own palette (`HistoryTheme`, and the
+  page's fixed dark `HistoryPageTheme`).
 
 ## The glance row
 
@@ -657,8 +655,6 @@ tests `AppViewModelGlanceTests`, `SQLiteStoreDiscontinuityTests`)
 | Gap | Today | Proposed fix |
 |---|---|---|
 | More dead builders and components | `quotaRows`, `quotaRowLabel` and `windowAccountingRows` are the [display semantics](display-semantics.md#known-gaps) row "Dead builders". Besides those, `offMachineLive` (pinned by `DisplayFormatterTests`), `modelRows`, `modelTokenSum` and `totalTokens` in `DisplayFormatter` have no production caller, and `PillView` and `SectionCard`'s `accent` have none either | Decided 2: delete them with the display-semantics row's builders, and the tests that pin only them, after moving any rule those tests still guard to the current builders |
-| Footer label | `History · last 30 days` opens the weekly recap | Decided 1: a label that matches what it opens, in `PopoverFooterView` |
-| Stale code comments about the History destination | `AppViewModel.onOpenHistory` and the `App/AppDelegate.swift` wiring say a nil destination opens "Summary · All"; it opens the weekly recap | Fix with the next change to either file |
 | Codex content comment | `CodexPopoverContent` says the recommendation sits directly under the header; on Codex the notes card can sit between | Fix with Question 1's answer |
 | Two recommendation arms ignore staleness | The monthly near-cap box and the Claude credits-paying box are checked before the state and read the stale reading as if current; every other state-driven box goes, because a stale reading is Idle unless a block survives ([state](state.md#what-is-not-inferred-from-incomplete-evidence)) | Decide whether a stale reading may show them; if not, skip both arms while stale, with a test |
 | Generic spend-control box names Codex | Claude in Spend control with no monthly limit falls through to `Spend control limit reached. New Codex requests may be blocked …`. The code comment says Claude reaches Spend control only with a monthly limit, so it may be unreachable | Give that arm a tool-neutral sentence, or assert it unreachable in a test |
