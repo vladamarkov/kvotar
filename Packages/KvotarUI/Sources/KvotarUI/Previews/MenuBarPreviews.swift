@@ -22,9 +22,9 @@ private func menuBarRow(_ render: MenuBarRender) -> some View {
     .padding()
 }
 
-#Preview("Est/null · single-tool collapse · loading") {
+#Preview("Placeholders · single-tool collapse · loading") {
     VStack(alignment: .leading, spacing: 8) {
-        menuBarRow(.stackedEstNull)      // "CL –– est" over "CX —— est"
+        menuBarRow(.stackedPlaceholders) // "CL ––" over "CX —"
         menuBarRow(.singleToolCollapse)  // D-32/D-107: one detected tool → one reduced-size row
         menuBarRow(.loading)             // "CL …" over "CX …"
     }
@@ -41,14 +41,14 @@ private func menuBarRow(_ render: MenuBarRender) -> some View {
 }
 
 // D-78 (REV-71 §3.3) — nothing detected. The row deliberately holds *one neutral Kvotar mark and
-// nothing else*: this is a first launch, and a percentage, a `——` or a tool prefix would each
-// assert something about a tool the app has not found. It sits beside `.stackedEstNull`, the
+// nothing else*: this is a first launch, and a percentage, a `—` or a tool prefix would each
+// assert something about a tool the app has not found. It sits beside `.stackedPlaceholders`, the
 // different state it must never be confused with — detected tools with no reading. The state is
 // mode-independent, so one row covers all three modes.
 #Preview("Nothing detected · light") {
     VStack(alignment: .leading, spacing: 8) {
         menuBarRow(.nothingDetected)
-        menuBarRow(.stackedEstNull)      // for contrast: detected, no reading
+        menuBarRow(.stackedPlaceholders) // for contrast: detected, no reading
     }
     .padding()
 }
@@ -56,7 +56,7 @@ private func menuBarRow(_ render: MenuBarRender) -> some View {
 #Preview("Nothing detected · dark") {
     VStack(alignment: .leading, spacing: 8) {
         menuBarRow(.nothingDetected)
-        menuBarRow(.stackedEstNull)
+        menuBarRow(.stackedPlaceholders)
     }
     .padding()
     .preferredColorScheme(.dark)

@@ -212,16 +212,15 @@ struct OnboardingToolRow: View {
         }
     }
 
-    /// `86% left · resets in 2h 17m` once the first poll has landed; nil while loading.
-    private var liveLine: String? {
-        guard vm.hasSucceeded(tool), let menu else { return nil }
-        var line = "\(menu.percentText) left"
+    /// `86% left · resets in 2h 17m` after a successful poll with a percentage, `Reading your
+    /// quota…` while the row is loading, nothing under a placeholder or a charging row
+    /// (`DisplayFormatter.onboardingDetail`).
+    private var detail: DisplayFormatter.OnboardingDetail {
         // The reset moved from the D-58 caption to its own detail line under the verdict
         // (STEP_178); the line already reads `resets in 2h 17m`, so no substring hunt is needed.
-        if let reset = header?.heroDetails.first(where: { $0.text.hasPrefix("resets in") }) {
-            line += " · " + reset.text
-        }
-        return line
+        DisplayFormatter.onboardingDetail(
+            menu: menu, hasSucceeded: vm.hasSucceeded(tool),
+            reset: header?.heroDetails.first(where: { $0.text.hasPrefix("resets in") })?.text)
     }
 
     var body: some View {
@@ -239,16 +238,19 @@ struct OnboardingToolRow: View {
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.textSecondary)
                 }
-                if let liveLine {
-                    Text(liveLine)
+                switch detail {
+                case .line(let line):
+                    Text(line)
                         .font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(Theme.textSecondary)
-                } else {
-                    Text("Reading your quota…")
+                case .reading:
+                    Text(DisplayFormatter.onboardingReadingText)
                         .font(.system(size: 12))
                         // STEP_180: this row's card is `sectionFill`, where the reviewed tertiary
                         // reads 4.31:1 — the same pair the popover's chrome band moved off.
                         .foregroundStyle(Theme.textSecondary)
+                case .none:
+                    EmptyView()
                 }
             }
             Spacer()
@@ -264,10 +266,9 @@ struct OnboardingToolRow: View {
         .background(Theme.sectionFill, in: RoundedRectangle(cornerRadius: 8))
     }
 
-    /// `CX ––` while the first poll is in flight (§3a screen 2).
-    private var waitingDisplay: ToolMenuBarDisplay {
-        ToolMenuBarDisplay(prefix: tool.menuBarPrefix, dot: .grey, percentText: "––", timeSlot: nil)
-    }
+    /// The loading row, `CX …`, should the tool have no row yet (§3a screen 2). The tool's
+    /// actual row is drawn whenever there is one, whatever its first poll did.
+    private var waitingDisplay: ToolMenuBarDisplay { DisplayFormatter.loadingMenuBar(tool) }
 }
 
 // MARK: - Screen 3 — Read it without clicking
@@ -300,7 +301,7 @@ struct OnboardingMenuBarScreen: View {
 
             HStack(alignment: .top, spacing: 8) {
                 OnboardingCard(title: "Will I make it?",
-                               text: "Green: on pace to reset. Amber: at this pace, not. Red: out.")
+                               text: DisplayFormatter.onboardingPaceCardText)
                 OnboardingCard(title: "How much is left",
                                text: "Claude on top, Codex below. The number is % of quota left.")
                 OnboardingCard(title: "Until it resets",

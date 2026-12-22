@@ -227,10 +227,17 @@ public final class AppViewModel: ObservableObject {
     /// (STEP_178).
     public var onOpenHistory: ((HistoryDestination?) -> Void)?
 
-    /// Per-tool menu-bar slots; `nil` = undetected (no credentials AND no JSONL) — the tool
-    /// renders nothing in any mode (§1.0).
+    /// Per-tool menu-bar slots as installed; `nil` = undetected (no credentials AND no JSONL) —
+    /// the tool renders nothing in any mode (§1.0). A tool with a retained reading has its row
+    /// derived from that reading in `renderDisplay` (`retainedMenu`) and installed there.
     private var claudeMenu: ToolMenuBarDisplay?
     private var codexMenu: ToolMenuBarDisplay?
+    /// The row the live poll decided, kept as it was decided — its assessment time, its display
+    /// decision and its held money glyph — until a window of that reading passes its reset.
+    private var polledMenu: [Tool: ToolMenuBarDisplay] = [:]
+    /// Whether the live reading's not-started claim was withdrawn when it was applied, so every
+    /// rebuild of that reading withdraws it too.
+    private var polledWithdrawn: [Tool: Bool] = [:]
     /// The live long-limit warning episodes, one per tool per limit (REV-98 §2.3 — STEP_202).
     /// Absent = that limit is not in a warning tier, as far as the last **live** reading knows;
     /// a reading the app could not take holds whatever is here rather than clearing it.
@@ -356,10 +363,9 @@ public final class AppViewModel: ObservableObject {
         // applies to the popover, so a falsified not-started claim reads `——` on both surfaces.
         // The poll time is this apply's own stamp on a recording poll, else the last one's.
         let polledAt = recordsPoll ? now : lastSuccessfulPollAt[tool]
-        let withdrawn = tool == .claude && DisplayFormatter.notStartedWithdrawn(
-            snapshot: snapshot, polledAt: polledAt,
-            lastActivityAt: localAttribution?.lastActivityAt)
-        let menuSnapshot = withdrawn ? snapshot.withdrawingPrimaryWindow() : snapshot
+        let (menuSnapshot, withdrawn) = Self.withdrawal(
+            tool: tool, snapshot: snapshot, polledAt: polledAt,
+            lastActivityAt: localAttribution?.lastActivityAt, freezeReason: nil)
         // §1.6 money glyph — the hysteresis-settled value from StateEngine (display-only, REV-29).
         // D-113 (STEP_172): no local-activity argument — the bar's runway slot reads the same
         // exhaustion decision the popover verdict does, so a quiet JSONL cannot hide it.
@@ -368,8 +374,7 @@ public final class AppViewModel: ObservableObject {
         // (`LastRender.live`), so the two surfaces cannot name different limits.
         let decision = DisplayFormatter.displayDecision(state: state, snapshot: menuSnapshot,
                                                         forecast: forecast, now: now)
-        // The withdrawal goes to the gauge too: Text reads `——` either way, but a gauge must not
-        // draw a disproved claim as a window known to be missing.
+        // The withdrawal goes to the row as well: no reading, never a window known to be missing.
         let menu = DisplayFormatter.toolMenuBar(tool: tool, state: state, snapshot: menuSnapshot,
                                                 forecast: forecast,
                                                 glyph: moneyGlyph, decision: decision,
@@ -386,12 +391,23 @@ public final class AppViewModel: ObservableObject {
                                  monthlyAttribution: monthlyAttribution,
                                  monthlyRatePerHour: monthlyRatePerHour, localDay: localDay,
                                  assessedAt: now, decision: decision)
-        renderDisplay(tool: tool, now: now)
-        switch tool {
-        case .claude: claudeMenu = menu
-        case .codex:  codexMenu = menu
-        }
+        polledMenu[tool] = menu
+        polledWithdrawn[tool] = withdrawn
+        renderDisplay(tool: tool, now: now, publishes: false)
         rebuildMenuBar()
+    }
+
+    /// The one withdrawal step (REV-80 / D-101), shared by live apply, cached apply and every
+    /// rebuild of a retained row: a Claude not-started reading is withdrawn by newer local
+    /// activity, and, cached, by a refused poll or an expired credential. Returns the snapshot
+    /// the row is drawn from and whether it was withdrawn.
+    private static func withdrawal(tool: Tool, snapshot: QuotaSnapshot, polledAt: Date?,
+                                   lastActivityAt: Date?, freezeReason: AdapterHealth?)
+        -> (snapshot: QuotaSnapshot, withdrawn: Bool) {
+        let withdrawn = tool == .claude && DisplayFormatter.notStartedWithdrawn(
+            snapshot: snapshot, polledAt: polledAt, lastActivityAt: lastActivityAt,
+            freezeReason: freezeReason)
+        return (withdrawn ? snapshot.withdrawingPrimaryWindow() : snapshot, withdrawn)
     }
 
     /// Applies one tool's daily local report (STEP_177) and re-renders whatever that tool is
@@ -552,21 +568,15 @@ public final class AppViewModel: ObservableObject {
         if let readingSpans { periodReports[tool, default: .empty].reading = readingSpans }
         setUndetected(tool, false)   // restored/cached data means the tool was detected
         if let activity = localAttribution?.lastActivityAt { lastLocalActivity[tool] = activity }
-        // Same D-26 withdrawal as `apply` (REV-80 / D-101), keyed on the cached poll time.
-        let menuSnapshot = tool == .claude && DisplayFormatter.notStartedWithdrawn(
-            snapshot: snapshot, polledAt: asOf,
-            lastActivityAt: localAttribution?.lastActivityAt, freezeReason: freezeReason)
-            ? snapshot.withdrawingPrimaryWindow() : snapshot
-        let menu = DisplayFormatter.staleMenuBar(tool: tool, state: state, snapshot: menuSnapshot,
-                                                 now: now)
+        // The row is derived from these inputs in `renderDisplay` (`retainedMenu`), with the
+        // same D-26 withdrawal as `apply` keyed on the cached poll time, and installed there:
+        // nothing older is published on the way.
         lastRender[tool] = .cached(snapshot: snapshot, state: state,
                                    attribution: localAttribution, asOf: asOf,
                                    freezeReason: freezeReason)
-        renderDisplay(tool: tool, now: now)
-        switch tool {
-        case .claude: claudeMenu = menu
-        case .codex:  codexMenu = menu
-        }
+        polledMenu[tool] = nil
+        polledWithdrawn[tool] = nil
+        renderDisplay(tool: tool, now: now, publishes: false)
         rebuildMenuBar()
     }
 
@@ -579,6 +589,8 @@ public final class AppViewModel: ObservableObject {
         lastState[tool] = .idleFallback
         setUndetected(tool, false)   // "detected but idle" — not first-run
         lastRender[tool] = nil   // idle has no data to keep aging
+        polledMenu[tool] = nil
+        polledWithdrawn[tool] = nil
         let menu = DisplayFormatter.toolMenuBar(tool: tool, state: .idleFallback,
                                                 snapshot: nil, forecast: nil, now: now)
         switch tool {
@@ -602,6 +614,8 @@ public final class AppViewModel: ObservableObject {
         lastState[tool] = .idleFallback
         setUndetected(tool, true)
         lastRender[tool] = nil   // first-run has no data to age
+        polledMenu[tool] = nil
+        polledWithdrawn[tool] = nil
         switch tool {
         case .claude:
             claudeState = ClaudeDisplayState(dot: .grey, phase: .firstRun)
@@ -701,35 +715,63 @@ public final class AppViewModel: ObservableObject {
     /// undetected. Read by the first-run window (UI Spec Part 3 §3a, STEP_143) so screens 2 and 3
     /// show the *same* string as the live item, never a re-derivation.
     public func toolMenuBar(_ tool: Tool) -> ToolMenuBarDisplay? {
-        switch tool {
-        case .claude: return effectiveMenu(.claude, claudeMenu, now: liveRenderTime(.claude))
-        case .codex:  return effectiveMenu(.codex, codexMenu, now: liveRenderTime(.codex))
+        tool == .claude ? claudeMenu : codexMenu
+    }
+
+    /// The row a retained reading draws at `now` — the one derivation, called by
+    /// `renderDisplay` only, whose result is compared with the installed row and installed.
+    ///
+    /// - Live, every window in force: the poll's own row, unchanged — never reformatted at a
+    ///   later time, which could move a monthly dot or a runway, and which keeps the held money
+    ///   glyph (item 14). A historical Claude reading (the source stopped) keeps its bar but
+    ///   takes the charging slot back to the quota reading under it — the source-stop policy.
+    /// - Live, a window past its reset: redrawn whole from the windows still in force
+    ///   (`effectiveLive`) — percentage, time slot, the money glyph re-read instantly (the reset
+    ///   bypasses the glyph's hold) and therefore the spoken label — with the poll's withdrawal
+    ///   kept, so a withdrawn not-started reading never comes back as `100%`.
+    /// - Cached: redrawn from the cached inputs, the withdrawal re-derived from the cached poll
+    ///   time, attribution and freeze reason, and the state from the windows still in force
+    ///   (`DisplayFormatter.staleMenuBar`). A cached window that ends turns the row into no
+    ///   reading at the next render of this tool.
+    private func retainedMenu(_ tool: Tool, now: Date) -> ToolMenuBarDisplay? {
+        switch lastRender[tool] {
+        case nil:
+            return toolMenuBar(tool)
+        case let .live(snapshot, forecast, _, _, _, _, _, _, _, _, _, _):
+            guard let polled = polledMenu[tool] else { return toolMenuBar(tool) }
+            if tool == .claude, claudeAppConnection?.isHistorical == true {
+                return polled.withoutChargingReplacement()
+            }
+            guard let effective = effectiveLive(tool, snapshot: snapshot, forecast: forecast,
+                                                now: now)
+            else { return polled }
+            let withdrawn = polledWithdrawn[tool] ?? false
+            let shown = withdrawn
+                ? effective.snapshot.withdrawingPrimaryWindow() : effective.snapshot
+            return DisplayFormatter.toolMenuBar(
+                tool: tool, state: effective.state, snapshot: shown, forecast: forecast,
+                glyph: tool == .claude
+                    ? MoneyModel.moneyGlyphInstant(snapshot: effective.snapshot,
+                                                   forecast: forecast, now: now)
+                    : .none,
+                windowWithdrawn: withdrawn, now: now)
+        case let .cached(snapshot, state, attribution, asOf, freezeReason):
+            let (shown, _) = Self.withdrawal(tool: tool, snapshot: snapshot, polledAt: asOf,
+                                             lastActivityAt: attribution?.lastActivityAt,
+                                             freezeReason: freezeReason)
+            return DisplayFormatter.staleMenuBar(tool: tool, state: state, snapshot: shown,
+                                                 now: now)
         }
     }
 
-    /// Item 14: the bar as the live reading stands now. A historical Claude reading (the source
-    /// stopped) keeps its bar but takes the charging slot back to the quota reading under it —
-    /// the source-stop policy. A live reading with a window past its reset is redrawn whole from
-    /// the windows still in force (`effectiveLive`): percentage, time slot, the money glyph
-    /// re-read instantly (the reset bypasses the glyph's hold) and therefore the spoken label,
-    /// without waiting for the next poll.
-    private func effectiveMenu(_ tool: Tool, _ menu: ToolMenuBarDisplay?,
-                               now: Date) -> ToolMenuBarDisplay? {
-        guard let menu else { return nil }
-        if tool == .claude, claudeAppConnection?.isHistorical == true {
-            return menu.withoutChargingReplacement()
+    /// Installs a derived row; true when it changed what the tool draws.
+    private func installMenu(_ tool: Tool, _ menu: ToolMenuBarDisplay?) -> Bool {
+        guard menu != toolMenuBar(tool) else { return false }
+        switch tool {
+        case .claude: claudeMenu = menu
+        case .codex:  codexMenu = menu
         }
-        guard case let .live(snapshot, forecast, _, _, _, _, _, _, _, _, _, _)? = lastRender[tool],
-              let effective = effectiveLive(tool, snapshot: snapshot, forecast: forecast,
-                                            now: now)
-        else { return menu }
-        return DisplayFormatter.toolMenuBar(
-            tool: tool, state: effective.state, snapshot: effective.snapshot, forecast: forecast,
-            glyph: tool == .claude
-                ? MoneyModel.moneyGlyphInstant(snapshot: effective.snapshot, forecast: forecast,
-                                               now: now)
-                : .none,
-            now: now)
+        return true
     }
 
     /// The live reading with every window that has passed its reset since the poll removed —
@@ -747,17 +789,6 @@ public final class AppViewModel: ObservableObject {
         return (effective, state)
     }
 
-    /// The time the bar is judged at: the latest render of this tool's reading (a poll, an open,
-    /// a tick), so the bar and the popover read the windows at one moment.
-    private var renderTimes: [Tool: Date] = [:]
-    private func liveRenderTime(_ tool: Tool) -> Date { renderTimes[tool] ?? clock() }
-
-    /// Whether the live reading has a window past its reset — the bar must be redrawn then.
-    private func liveWindowExpired(_ tool: Tool, now: Date) -> Bool {
-        guard case let .live(snapshot, _, _, _, _, _, _, _, _, _, _, _)? = lastRender[tool]
-        else { return false }
-        return snapshot.degradingExpiredWindows(now: now) != snapshot
-    }
 
     // MARK: Popover selection / footer
 
@@ -827,7 +858,7 @@ public final class AppViewModel: ObservableObject {
     /// (UI Spec v4.7 §2.2a, D-21) keep aging while the popover stays open — muted → amber (≥ 2m) →
     /// stale-keep. Called on each open and by the menu-bar controller's tick timer; a no-op for
     /// tools with no retained render (idle/undetected/loading). The menu bar carries no freshness
-    /// stamp, so it is not rebuilt here.
+    /// stamp; its row is re-derived here only so a window that ended between polls shows.
     public func refreshFreshness(now: Date = Date()) {
         for tool in Tool.allCases where lastRender[tool] != nil {
             renderDisplay(tool: tool, now: now)
@@ -974,7 +1005,11 @@ public final class AppViewModel: ObservableObject {
 
     /// Rebuilds one tool's display state from its retained inputs against `now`, mapping the live /
     /// cached distinction onto the formatter's `pollAsOf` (quota freshness `asOf`) and `staleAsOf`.
-    func renderDisplay(tool: Tool, now: Date) {
+    ///
+    /// The retained row is derived here too (`retainedMenu`), compared with the installed one,
+    /// installed, and published when it changed — unless the caller publishes itself
+    /// (`publishes: false`, the apply paths, which publish once after installing).
+    func renderDisplay(tool: Tool, now: Date, publishes: Bool = true) {
         // The diagnostics override draws the popover from the same frame as the row, so the
         // look it exists for sees one reading on both surfaces.
         if let fixture = forcedFixtures[tool] {
@@ -985,7 +1020,6 @@ public final class AppViewModel: ObservableObject {
             return
         }
         guard let render = lastRender[tool] else { return }
-        renderTimes[tool] = now
         let shownBefore = shownPeriod(tool)
         requestSpansIfExpired(tool, now: now)
         defer {
@@ -1073,11 +1107,10 @@ public final class AppViewModel: ObservableObject {
         if let picked = pickedPeriod[tool], let shown = shownPeriod(tool), shown != picked {
             pickedPeriod[tool] = nil
         }
-        // Item 14: a re-render between polls (an open, a tick) can find a window past its
-        // reset; the bar is redrawn from the windows still in force then too (`effectiveMenu`).
-        // Only then, or while a charging slot is up, so an ordinary render never touches it.
-        if liveWindowExpired(tool, now: now)
-            || (tool == .claude && claudeMenu?.chargingUnderlay != nil) {
+        // Item 14 and the cached-expiry rule: a re-render between polls (an open, a tick, a day
+        // report) can find a window past its reset; the bar is redrawn from the windows still
+        // in force then. Published only when the row changed.
+        if installMenu(tool, retainedMenu(tool, now: now)), publishes {
             rebuildMenuBar()
         }
     }
@@ -1425,8 +1458,7 @@ public final class AppViewModel: ObservableObject {
 
     private func menuDisplay(_ tool: Tool) -> ToolMenuBarDisplay? {
         if let fixture = forcedFixtures[tool] { return fixture.menuBar }
-        return effectiveMenu(tool, tool == .claude ? claudeMenu : codexMenu,
-                             now: liveRenderTime(tool))
+        return toolMenuBar(tool)
     }
 
     /// Diagnostics only: forces a `LongLimitFixture` — or a pair, one per row — onto the live
