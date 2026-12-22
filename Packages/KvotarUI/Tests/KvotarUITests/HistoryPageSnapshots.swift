@@ -32,6 +32,30 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
         }
     }
 
+    /// `work` with days of varied size over the period, from `from` on, about `share` of them
+    /// active: the squares at every level, as real work draws them.
+    private func textured(_ w: Work, seed: Int, share: Int = 4, from: String? = nil) -> Work {
+        guard let facts = w.work else { return w }
+        let first = from.map(d) ?? w.start
+        var days: [Work.Day] = []
+        var dayStart = calendar.startOfDay(for: first)
+        var i = 0
+        while dayStart <= now {
+            if (i * seed + i / 5) % 7 < share {
+                let size = (i * seed * 13 + 7) % 97
+                days.append(Work.Day(start: dayStart, tokens: 20_000 * (size * size / 40 + 1)))
+            }
+            dayStart = calendar.date(byAdding: .day, value: 1, to: dayStart)!
+            i += 1
+        }
+        let total = max(facts.tokens, days.reduce(0) { $0 + $1.tokens })
+        return Work(tool: w.tool, start: w.start, end: w.end, daysInRange: w.daysInRange,
+                    work: .init(tokens: total, comparison: facts.comparison, days: days, topProjects: facts.topProjects,
+                                topModels: facts.topModels, sessions: facts.sessions, value: facts.value,
+                                valueIsApproximate: facts.valueIsApproximate),
+                    recordsFrom: w.recordsFrom, isCovered: w.isCovered, isUnread: w.isUnread, ownerKnown: w.ownerKnown)
+    }
+
     /// Every case, by the picture's name.
     private func cases() -> [(String, HistoryPage)] {
         let longWork: (Tool) -> Work = { tool in
@@ -47,22 +71,66 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
                 [limits(.claude, closed: closed(4, last: "2026-12-10 14:00", seconds: 4 * 3_600 + 5 * 60),
                         windows: weeks([60, 70, 80, 90]) + fiveHour(38, hit: 3, partly: 2)),
                  limits(.codex, closed: closed(0), windows: weeks([40, 50, 55, 45]) + fiveHour(22, hit: 0))],
-                [work(.claude, previous: 1_000_000), work(.codex, tokens: 3_400_000, previous: 3_500_000)])),
+                [textured(work(.claude, previous: 24_000_000), seed: 3),
+                 textured(work(.codex, tokens: 3_400_000, previous: 14_000_000), seed: 5, share: 3)])),
             ("7-days-both", page(
                 [limits(.claude, period: .sevenDays, closed: closed(0), windows: weeks([81])),
                  limits(.codex, period: .sevenDays, closed: closed(0), windows: weeks([55]))],
-                [work(.claude, period: .sevenDays, tokens: 300_000, activeDays: 5, previous: 260_000),
-                 work(.codex, period: .sevenDays, tokens: 90_000, activeDays: 3, previous: 90_200)],
+                [textured(work(.claude, period: .sevenDays, tokens: 300_000, activeDays: 5, previous: 260_000), seed: 3),
+                 textured(work(.codex, period: .sevenDays, tokens: 90_000, activeDays: 3, previous: 90_200), seed: 5, share: 3)],
                 period: .sevenDays)),
+            ("12-months-full-year", page(
+                [limits(.claude, period: .twelveMonths, closed: closed(6, last: "2026-11-02", seconds: 9 * 3_600),
+                        windows: weeks(Array(repeating: 50, count: 30) + [100, 64, 100, 71])),
+                 limits(.codex, period: .twelveMonths, closed: closed(0), windows: weeks(Array(repeating: 40, count: 50) + [88]))],
+                [textured(work(.claude, period: .twelveMonths), seed: 3),
+                 textured(work(.codex, period: .twelveMonths), seed: 5, share: 3)],
+                period: .twelveMonths)),
             ("12-months-partial-two-dates", page(
                 [limits(.claude, period: .twelveMonths, closed: closed(2, last: "2026-11-02", seconds: 7_200),
                         windows: weeks(Array(repeating: 50, count: 20) + [100, 64]),
                         stops: "2026-07-02", readings: "2026-07-02"),
                  limits(.codex, period: .twelveMonths, closed: closed(0), windows: weeks(Array(repeating: 40, count: 30)),
                         stops: "2026-04-29", readings: "2026-04-29")],
-                [work(.claude, period: .twelveMonths, activeDays: 120, recordsFrom: "2026-07-02", covered: false),
-                 work(.codex, period: .twelveMonths, activeDays: 160, recordsFrom: "2026-04-29", covered: false)],
+                [textured(work(.claude, period: .twelveMonths, recordsFrom: "2026-07-02", covered: false), seed: 3,
+                          from: "2026-07-02"),
+                 textured(work(.codex, period: .twelveMonths, recordsFrom: "2026-04-29", covered: false), seed: 5, share: 3,
+                          from: "2026-04-29")],
                 period: .twelveMonths)),
+            ("12-months-one-tool", page(
+                [limits(.claude, period: .twelveMonths, closed: closed(0), windows: weeks(Array(repeating: 60, count: 40) + [95]))],
+                [textured(work(.claude, period: .twelveMonths), seed: 3)], period: .twelveMonths)),
+            ("headline-highest-both", page(
+                [limits(.claude, closed: closed(0), windows: weeks([70, 60, 95, 81])),
+                 limits(.codex, closed: closed(0), windows: weeks([40, 50, 45, 55]))],
+                [textured(work(.claude), seed: 3), textured(work(.codex), seed: 5, share: 3)])),
+            ("unavailable-other-unread", page(
+                [limits(.claude, closed: closed(2, last: "2026-12-10 14:00", seconds: 3_600), windows: weeks([70, 100])),
+                 limits(.codex, windows: weeks([40, 50]), unread: [.stops])],
+                [work(.claude), work(.codex)])),
+            ("unavailable-other-no-record", page(
+                [limits(.claude, closed: closed(2, last: "2026-12-10 14:00", seconds: 3_600), windows: weeks([70, 100])),
+                 limits(.codex, windows: weeks([40, 50]), stops: nil)],
+                [work(.claude), work(.codex)])),
+            ("unavailable-other-since", page(
+                [limits(.claude, closed: closed(1, last: "2026-12-17 09:00", withoutLength: 1, stillClosed: true),
+                        windows: weeks([70, 100])),
+                 limits(.codex, closed: closed(0), windows: weeks([40, 50]), stops: "2026-12-16 08:00")],
+                [work(.claude), work(.codex)])),
+            ("models-one-side", page(
+                [limits(.claude, closed: closed(0), windows: weeks([60, 70, 75, 88]) + [
+                    window(.model(key: "fable", name: "Fable"), end: "2026-12-03", hit: "2026-12-02"),
+                    window(.model(key: "fable", name: "Fable"), end: "2026-12-10", peak: 64),
+                    window(.model(key: "m1", name: nil), end: "2026-12-10", peak: 30),
+                    window(.model(key: "m2", name: nil), end: "2026-12-17", peak: 20)]),
+                 limits(.codex, closed: closed(0), windows: weeks([40, 50, 45, 55]))],
+                [work(.claude), work(.codex)])),
+            ("monthly-and-five-hour", page(
+                [limits(.claude, closed: closed(0), windows: weeks([50, 60]) + fiveHour(30, hit: 2)),
+                 limits(.codex, closed: closed(0), windows: [
+                    window(.monthWindow, end: "2026-12-01", peak: 72),
+                    window(.monthPool, end: "2026-12-01", hit: "2026-11-28")] + fiveHour(12, hit: 0))],
+                [work(.claude), work(.codex)])),
             ("both-closed", page(
                 [limits(.claude, closed: closed(3, last: "2026-12-12 16:00", seconds: 2 * 3_600 + 40 * 60),
                         windows: weeks([90, 100, 70, 100])),
@@ -140,7 +208,8 @@ final class HistoryPageSnapshots: HistoryPageTestCase {
 
     func testEveryCaseDraws() throws {
         let pngs = PlanCheckSnapshots.PNGs()
-        let narrow: Set = ["30-days-both", "longest", "unread", "12-months-partial-two-dates", "unknown-owner"]
+        let narrow: Set = ["30-days-both", "longest", "unread", "12-months-partial-two-dates", "unknown-owner",
+                           "12-months-full-year"]
         for (name, page) in cases() {
             let model = HistoryPageViewModel(page: page)
             try draw(model, Self.opening, name: "\(name)-860x640", into: pngs)

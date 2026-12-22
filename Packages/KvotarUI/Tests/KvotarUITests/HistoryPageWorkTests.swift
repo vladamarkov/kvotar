@@ -130,8 +130,10 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
         XCTAssertNil(p.workScope[.codex])
         let unread = page([limits(.codex, closed: closed(1, last: "2026-12-10", seconds: 60))], [unreadWork(.codex)])
         XCTAssertEqual(cell(unread, "Tokens", .codex), ["Kvotar couldn’t read its records just now"])
-        XCTAssertEqual(unread.work.map(\.label), ["Tokens", "Active days", "Top projects by tokens",
-                                                  "Top models by tokens", "Sessions"])
+        XCTAssertEqual(unread.work.map(\.label), ["Tokens"], "rows with nothing in any column leave")
+        let beside = page([], [work(.claude), unreadWork(.codex)])
+        XCTAssertEqual(beside.work.map(\.label), ["Tokens", "Est. token value", "Active days", "Top projects by tokens",
+                                                  "Top models by tokens", "Sessions"], "one column's work keeps them")
         XCTAssertEqual(unread.workScope, [:], "an unread tool claims no scope")
     }
 

@@ -52,7 +52,11 @@ extension HistoryDisplay {
             },
             row(pageSessionsLabel) { work, s in sessionsCell(work, tool: s.tool) },
         ]
-        return rows
+        // A row with nothing in any column (no tool's work was read, or none has work) is a label
+        // alone: it leaves the table. Tokens stays, to say why.
+        return rows.enumerated().filter { i, row in
+            i == 0 || !row.across.isEmpty || row.cells.contains { !$0.lines.isEmpty || !$0.squares.isEmpty }
+        }.map(\.element)
     }
 
     /// `the 30 days before`.
