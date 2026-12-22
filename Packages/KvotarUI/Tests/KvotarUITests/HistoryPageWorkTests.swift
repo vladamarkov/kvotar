@@ -3,7 +3,7 @@ import XCTest
 import KvotarCore
 @testable import KvotarUI
 
-/// The History page's Work table and footer (docs/spec/history-v2.md, "The Work table", "Footer").
+/// The History page's Work table and footer (docs/spec/history.md, "The Work table", "Footer").
 final class HistoryPageWorkTests: HistoryPageTestCase {
 
     func testTokensAndTheChange() {

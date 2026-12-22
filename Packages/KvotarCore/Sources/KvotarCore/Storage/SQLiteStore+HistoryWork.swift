@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-// What the work facts of a date range rest on (docs/spec/history-v2.md, "The Work table"): one
+// What the work facts of a date range rest on (docs/spec/history.md, "The Work table"): one
 // tool's stored requests, read in one transaction so every figure is of the same moment. A
 // backfill that adds old requests between two reads would otherwise make one day larger than the
 // whole period. Sums and dates only; `HistoryWorkFacts` decides what they say.

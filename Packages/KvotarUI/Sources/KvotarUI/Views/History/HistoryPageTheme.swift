@@ -1,7 +1,7 @@
 import SwiftUI
 import KvotarCore
 
-/// The History page's fixed look (docs/spec/history-v2.md, "The look"): dark on every Mac, so no
+/// The History page's fixed look (docs/spec/history.md, "The look"): dark on every Mac, so no
 /// value follows the system appearance. Colours are kept as hex and opacity, so the tests can pin
 /// them and work out their contrast.
 enum HistoryPageTheme {
@@ -71,7 +71,7 @@ enum HistoryPageTheme {
     static let note = Font.system(size: labelSize)
     static let supporting = Font.system(size: labelSize)
 
-    /// The page content while another period is read (docs/spec/history-v2.md, "The period").
+    /// The page content while another period is read (docs/spec/history.md, "The period").
     static let pendingOpacity = 0.45
 
     // MARK: Squares

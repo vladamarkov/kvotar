@@ -3,7 +3,7 @@ import XCTest
 import KvotarCore
 @testable import KvotarUI
 
-/// The History page's headline and supporting line (docs/spec/history-v2.md, "The headline"):
+/// The History page's headline and supporting line (docs/spec/history.md, "The headline"):
 /// the first rule that applies, over what was read.
 final class HistoryPageHeadlineTests: HistoryPageTestCase {
 

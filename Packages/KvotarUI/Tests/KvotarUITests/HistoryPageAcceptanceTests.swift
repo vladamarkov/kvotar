@@ -3,7 +3,7 @@ import XCTest
 import KvotarCore
 @testable import KvotarUI
 
-/// The spec's acceptance cases as whole pages (docs/spec/history-v2.md, "Acceptance cases"), one
+/// The spec's acceptance cases as whole pages (docs/spec/history.md, "Acceptance cases"), one
 /// column only, and the copy sweep proved to catch what it is for. `30 days` unless said.
 final class HistoryPageAcceptanceTests: HistoryPageTestCase {
 

@@ -2,7 +2,7 @@ import GRDB
 import XCTest
 @testable import KvotarCore
 
-/// The windows behind History's limit facts (docs/spec/history-v2.md, "One record, many dates"):
+/// The windows behind History's limit facts (docs/spec/history.md, "One record, many dates"):
 /// where each ended, which readings are its own, its first hit and plans, and that a range or the
 /// report clock only selects. Synthetic readings go through the real writers.
 final class HistoryLimitWindowsTests: PlanCheckTestCase {

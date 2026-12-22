@@ -3,7 +3,7 @@ import KvotarCore
 @testable import KvotarUI
 
 /// The History page's three pages in memory and the one worker that reads them
-/// (docs/spec/history-v2.md, "The page", "The period"), with a loader the test answers by hand:
+/// (docs/spec/history.md, "Opening and living", "The period"), with a loader the test answers by hand:
 /// every read is counted and lands when the test says.
 @MainActor
 final class HistoryPageViewModelTests: XCTestCase {

@@ -18,7 +18,7 @@ public struct HistoryReportReader: Sendable {
         self.valueEngine = valueEngine
     }
 
-    // MARK: - Limit facts for a date range (docs/spec/history-v2.md)
+    // MARK: - Limit facts for a date range (docs/spec/history.md)
 
     /// Each tool's limit facts for `[start, end)`, `end` being the report clock. The whole of one
     /// tool's evidence is read in one transaction (`SQLiteStore.readHistoryEvidence`): the
@@ -54,7 +54,7 @@ public struct HistoryReportReader: Sendable {
                 evidence?.owner)
     }
 
-    // MARK: - Work facts for a date range (docs/spec/history-v2.md)
+    // MARK: - Work facts for a date range (docs/spec/history.md)
 
     /// Each tool's work for `[start, end)`: `start` a local midnight, `end` the report clock. One
     /// tool's figures are read in one transaction (`SQLiteStore.readHistoryWork`) and folded by
@@ -109,7 +109,7 @@ public struct HistoryReportReader: Sendable {
                 read.history)
     }
 
-    // MARK: - The History page's facts (docs/spec/history-v2.md, "The page")
+    // MARK: - The History page's facts (docs/spec/history.md, "Opening and living")
 
     /// How often the page's reads are repeated when an owner changed under them.
     static let pageAttempts = 4

@@ -3,7 +3,7 @@ import XCTest
 import KvotarCore
 @testable import KvotarUI
 
-/// The History page's Limits table (docs/spec/history-v2.md, "The Limits table"): one row per
+/// The History page's Limits table (docs/spec/history.md, "The Limits table"): one row per
 /// limit, how often it was reached and how close it came; the Unavailable row; what could not be
 /// read.
 final class HistoryPageLimitsTests: HistoryPageTestCase {

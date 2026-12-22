@@ -1,7 +1,7 @@
 import Foundation
 import KvotarCore
 
-// The History page's Limits table and coverage lines (docs/spec/history-v2.md, "The Limits table",
+// The History page's Limits table and coverage lines (docs/spec/history.md, "The Limits table",
 // "Coverage"). It answers how often a limit was reached and how close it came: counts, dates,
 // readings and lengths only, never a size of an allowance.
 extension HistoryDisplay {

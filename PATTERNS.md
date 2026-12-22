@@ -78,7 +78,7 @@ final class AppViewModel: ObservableObject {
 Rules:
 - Views hold no business logic. Read from `@EnvironmentObject var vm: AppViewModel` only.
 - No per-view view models. One top-level model. *(One recorded exception since STEP_109:
-  `HistoryViewModel`, the History window's own `@MainActor` bridge — a separate window with its own
+  `HistoryPageViewModel`, the History window's own `@MainActor` bridge — a separate window with its own
   lifecycle, loader closure injected by the composition root, same views-hold-no-logic rule.
   It is a second window's model, not a per-view one. `PlanCheckViewModel` is the same exception
   for the Plan check window: main actor, no store, its load, save and copy closures injected by

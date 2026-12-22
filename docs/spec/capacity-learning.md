@@ -33,7 +33,6 @@ What this page does **not** own:
 | Finding and parsing session logs, the backfill, token counting | [Local usage](local-usage.md) |
 | Pricing and the [Est. token value](product-scope.md#terms-a-newcomer-needs) the series is built from | [Estimated value](estimated-value.md) |
 | Burn, runway and pace (no ceiling enters them) | [Forecast](forecast.md) |
-| How the History window shows the series | [History window](history.md) |
 | The notification for a window added, removed or resized | [notifications](notifications.md) |
 | The Codex plan string the table is keyed by | [Codex account](codex-account.md#plan-types) |
 
@@ -226,8 +225,10 @@ Fixtures pin the three stories the series must tell apart: every model steps tog
 steps, and a drop that is only unexplained use. (Tests `testRateStepAllModels`,
 `testRateStepOneModel`, `testRateStepUnexplained`)
 
-**Who reads it.** Only the History window, through `HistoryReport.ToolReport.workPerPercent`; which
-cycles it shows and how is [History window](history.md)'s. **No notice reads the series**, and no copy
+**Who reads it.** Nothing on screen. The History window's old modes showed it; the one-page window
+does not ([History window](history.md#what-went-away)). It stays, read by
+`HistoryReportReader.workPerPercentSeries` for the opt-in live diagnostics and its tests.
+**No notice reads the series**, and no copy
 says the allowance shrank. A window that is added, removed or resized is a recorded fact with its
 own notification, which does not use this series ([notifications](notifications.md)).
 

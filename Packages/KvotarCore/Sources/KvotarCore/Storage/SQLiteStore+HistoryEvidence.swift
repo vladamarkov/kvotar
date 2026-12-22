@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-// What the limit facts of a date range rest on (docs/spec/history-v2.md, "One record, many
+// What the limit facts of a date range rest on (docs/spec/history.md, "One record, many
 // dates"): one account's stored evidence, read in one transaction so every fact is of the same
 // moment. Readings and dates only; `HistoryLimitFacts` decides what they say.
 extension SQLiteStore {

@@ -1,7 +1,7 @@
 import XCTest
 @testable import KvotarCore
 
-/// The limit facts for a date range (docs/spec/history-v2.md, "One record, many dates").
+/// The limit facts for a date range (docs/spec/history.md, "One record, many dates").
 /// Synthetic readings go through the real poll writer, then the real History reader: the stops
 /// are `StopReader`'s and the windows the fold's, and the range only selects. Every reading is
 /// invented. The window ends, the earlier readings, the months and the plans are in

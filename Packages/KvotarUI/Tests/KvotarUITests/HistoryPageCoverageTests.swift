@@ -3,7 +3,7 @@ import XCTest
 import KvotarCore
 @testable import KvotarUI
 
-/// Where the page's records start (docs/spec/history-v2.md, "Coverage"): the coverage line under
+/// Where the page's records start (docs/spec/history.md, "Coverage"): the coverage line under
 /// each tool's name, the `Partial history` mark, the eyebrow and the dates in the page's own zone.
 final class HistoryPageCoverageTests: HistoryPageTestCase {
 

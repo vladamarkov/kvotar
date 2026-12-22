@@ -1,7 +1,7 @@
 import SwiftUI
 import KvotarCore
 
-/// The History page (docs/spec/history-v2.md, "The page"): it prints a `HistoryPage` and computes
+/// The History page (docs/spec/history.md, "The page"): it prints a `HistoryPage` and computes
 /// nothing. Header, lead, the Limits panel, the Work panel, the footer; each line styled by its
 /// role alone. Long lines wrap inside their cell and never truncate. The content is no wider than
 /// 960 pt, centred, header included.
@@ -114,7 +114,7 @@ struct HistoryPageBody: View {
     /// The width the page is laid out at: the panels' width.
     let width: CGFloat
     var onOpenPlanCheck: () -> Void = {}
-    /// The border is one pixel on every screen (docs/spec/history-v2.md, "The look").
+    /// The border is one pixel on every screen (docs/spec/history.md, "The look").
     @Environment(\.displayScale) private var displayScale
 
     private typealias T = HistoryPageTheme

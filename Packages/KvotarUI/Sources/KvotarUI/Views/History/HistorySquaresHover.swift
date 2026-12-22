@@ -1,7 +1,7 @@
 import SwiftUI
 import KvotarCore
 
-// The squares' own hover label (docs/spec/history-v2.md, "The Work table"): the day under the
+// The squares' own hover label (docs/spec/history.md, "The Work table"): the day under the
 // pointer is worked out from the pointer's place alone, its square is outlined, and a small dark
 // label with the square's `tip` stands beside the pointer at once. The system tooltip is not used:
 // on the page it never showed. The label is drawn over the scroll view, inside what it shows, so

@@ -43,8 +43,7 @@ What this page does **not** own:
 | Where user-facing strings are built, and the copy rule | [Display semantics](display-semantics.md#where-strings-are-built) |
 | The `unpriced_models` table's place among the tables, and what "permanent" means | [Storage](storage.md#tables-by-purpose) |
 | How the plan string is decoded for each tool | [Claude account](claude-account.md#the-plan-string), [Codex account](codex-account.md#plan-types) |
-| The History window's old modes, their recap and `≈` mark | [History window](history.md) |
-| The History page's `Est. token value` row and its footer date | [History v2](history-v2.md#the-work-table) |
+| The History page's `Est. token value` row and its footer date | [History window](history.md#the-work-table) |
 | The popover's sections and their order | [popover](popover.md) |
 | The hover-card text | [explanations](explanations.md) |
 | The price-table line and the unknown-model list in a diagnostics bundle | [Diagnostics](diagnostics.md#save-diagnostics) |
@@ -60,7 +59,7 @@ stated yardstick is read against the monthly plan fee.
   ([display semantics](display-semantics.md#rounding-and-number-forms): `Fmt.dollarValue`).
 - **Never called a cost.** The label is `Est. token value` or the section title
   `Estimated token value` (subtitled `Local usage at published API rates · USD`, item 14); never `Cost`
-  ([PATTERNS.md](../../PATTERNS.md#naming-conventions-baseline-4); `HistoryExperienceContractTests.testNoRenderedStringUsesRetiredVocabulary`).
+  ([PATTERNS.md](../../PATTERNS.md#naming-conventions-baseline-4); the History page's copy sweep, `HistoryPageFixtures.bannedWord`).
   The ban is on "cost" as the figure's label or noun. Conditional wording that states the
   counterfactual, such as the hover card's "would have cost if you paid per token", may stay
   (`ExplanationRegistry`, `.estTokenValue`). The maintainer confirmed this rule on 2026-10-04.
@@ -170,17 +169,18 @@ dated variant needs its own row.
    still recorded in `unpriced_models`, but no warning is logged: the collector runs before the
    fallback check, the warning after it
    (`testMissingModelAndMissingFallbackNeverThrowsReturnsZero`;
-   `HistoryReportReaderTests.testDayModelValuesMarkFallbackPricing`).
+   `testIsPricedAtFallbackFollowsTheExactMatchRule`).
 
 Each fallback row is a real model's published rates, not a padded guess (today they match a Sonnet
 row for Claude and `gpt-5.4` for Codex; no test pins this). Reason: a miss should stay visible as a
 miss, not produce a more plausible wrong number (see *Rejected alternatives*).
 
-`EstimatedValueEngine.isPricedAtFallback` answers the same question without side effects, for the
-old History modes' `≈` mark. The History page shows no `≈` and no fallback note: its value row
-says `at API rates · not a bill`, and its footer gives the table's `updated` date once
-([History v2](history-v2.md#the-work-table)). Two edge cases differ: with no table loaded it answers false, and for a
-tool with no fallback row it answers true although the value is $0 (`HistoryReportReaderTests.testDayModelValuesMarkFallbackPricing`).
+`EstimatedValueEngine.isPricedAtFallback` answers the same question without side effects; the
+History work facts keep it as `valueIsApproximate`. The History page shows no `≈` and no fallback
+note: its value row says `at API rates · not a bill`, and its footer gives the table's `updated`
+date once ([History window](history.md#the-work-table)). Two edge cases differ: with no table
+loaded it answers false, and for a tool with no fallback row it answers true although the value is
+$0 (`EstimatedValueEngineTests.testIsPricedAtFallbackFollowsTheExactMatchRule`).
 
 ## Unpriced models
 
@@ -317,11 +317,8 @@ organization plan: a student's plan is their own
 means the personal note (`isOrganizationPlan`; untested). Reason:
 on a seat someone else pays for, "your spend" is wrong.
 
-The History window's old modes used their own fixed line, `Priced at published API rates for each
-model. Not a bill.` (`HistoryDisplay.pricingNote`, `HistoryDisplay.recapNotABill`; the
-[History window](history.md#weekly-recap)'s layout). The History page that replaces them says
-`at API rates · not a bill` under its value row
-([History v2](history-v2.md#the-work-table)).
+The History page says `at API rates · not a bill` under its value row
+([History window](history.md#the-work-table)).
 
 ## Rejected alternatives
 
@@ -352,7 +349,7 @@ model. Not a bill.` (`HistoryDisplay.pricingNote`, `HistoryDisplay.recapNotABill
 | Claude Team seats get the personal note | `planType(from:)` never yields `team`, so `isOrganizationPlan` is false on a Claude Team seat | Close the [Claude account](claude-account.md#known-gaps) row "Team plan string not decoded" |
 | The 7-day and 30-day hover card says "calendar days" | `ExplanationRegistry` `.rollingHorizons` says "the last 7 and 30 calendar days"; the figures are rolling 7 × 24 and 30 × 24 hours | Say "the last 7 and 30 days" in the card, with [explanations](explanations.md) |
 | `windowValue` computed and unread | One store read and pricing pass per attribution, no reader | (Decided 1) Remove the field, its computation in `AttributionEngine.attribution`, and the test and live-diagnostics uses |
-| Two dollar forms for the estimate | History's recap rounds to whole dollars at $10 and above (`HistoryDisplay.recapDollars`); [display semantics](display-semantics.md#rounding-and-number-forms) lists only `$12.00` | Record the recap form on display semantics with [History window](history.md) |
+| Two dollar forms for the estimate | The History page writes its value in whole dollars at $10 and above (`$1,460`, `HistoryDisplay.wholeDollars`); [display semantics](display-semantics.md#rounding-and-number-forms) lists only `$12.00` | Record the whole-dollar form on display semantics with [History window](history.md) |
 | Stale code comments | `PricingTable.version` says it "enables future remote-fetch conflict resolution"; no fetch exists. `EstimatedValueEngine.WindowValue` and `LocalAttribution.windowValue` comments describe a `This window` row that is gone | Fix with the next change to each file |
 
 ## Code and tests
@@ -373,4 +370,4 @@ Tests in `Packages/KvotarCore/Tests/KvotarCoreTests/`: `EstimatedValueEngineTest
 `ShippedPricingTableTests`, `SQLiteStoreEstimatedValueTests`, `UnpricedModelsTests`,
 `HistoryReportReaderTests`. In `Packages/KvotarUI/Tests/KvotarUITests/`:
 `DisplayFormatterLocalActivityTests`, `DisplayFormatterTests.testCodexEnterpriseCreditsCard`,
-`HistoryExperienceContractTests.testNoRenderedStringUsesRetiredVocabulary`.
+the History page's copy sweep (`HistoryPageFixtures.copyProblems`).

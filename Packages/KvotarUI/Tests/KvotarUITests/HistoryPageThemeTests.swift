@@ -2,7 +2,7 @@ import XCTest
 import KvotarCore
 @testable import KvotarUI
 
-/// The History page's look as the spec's table gives it (docs/spec/history-v2.md, "The look"),
+/// The History page's look as the spec's table gives it (docs/spec/history.md, "The look"),
 /// and the WCAG contrast of each text colour on the page, on a panel and under the glow at its
 /// brightest. The ratios are the spec's Contrast row.
 final class HistoryPageThemeTests: XCTestCase {

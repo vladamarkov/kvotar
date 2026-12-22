@@ -1,6 +1,6 @@
 ---
 summary: The popover frame, which the app window shares — one 340 pt view, the loading, idle, setup and welcome cards, the tabs and which tab opens, the section order, the one scroll body and its height budget, the recommendation box and its copy, the Codex notes card, the local-activity layout and strings, the History links, the palette tokens, and the glance row each open writes.
-read_when: Changing PopoverView, ClaudePopoverContent, CodexPopoverContent, StatusCards (LoadingCardView, IdleCardView, FirstRunCardView), WelcomeView, PopoverViewport, PopoverHeightOverride or the popover height budget in MenuBarController and QuotaWindowController; AppViewModel's selectDefaultTab, selectTab, detectedTools, openSetup, openHistory or openProjectHistory; PopoverPhase, ClaudeDisplayState or CodexDisplayState; DisplayFormatter.recommendation or RecommendationSectionView; the Codex tier or null-window note; LocalActivitySectionView, LocalActivitySection's titles and strings; Theme or Components (SectionCard); the History footer; the popover_opens glance row.
+read_when: Changing PopoverView, ClaudePopoverContent, CodexPopoverContent, StatusCards (LoadingCardView, IdleCardView, FirstRunCardView), WelcomeView, PopoverViewport, PopoverHeightOverride or the popover height budget in MenuBarController and QuotaWindowController; AppViewModel's selectDefaultTab, selectTab, detectedTools, openSetup or openHistory; PopoverPhase, ClaudeDisplayState or CodexDisplayState; DisplayFormatter.recommendation or RecommendationSectionView; the Codex tier or null-window note; LocalActivitySectionView, LocalActivitySection's titles and strings; Theme or Components (SectionCard); the History footer; the popover_opens glance row.
 ---
 
 # Popover
@@ -26,7 +26,7 @@ The maintainer ruled on these on 2026-10-04. Where the code does not follow one 
 in *Known gaps* below, which a later agreed issue closes.
 
 1. **The History footer gets a label that matches what it opens.** Built: it reads `History ›`
-   and opens the History page on `30 days` ([History v2](history-v2.md#the-page)). Reason: a link
+   and opens the History page on `30 days` ([History window](history.md#the-page)). Reason: a link
    must say where it goes. (`PopoverFooterView`, `DisplayFormatter.historyLinkLabel`)
 2. **Delete the dead builders and the tests that pin them**, beyond those already in
    [display semantics' Dead builders row](display-semantics.md#known-gaps): `offMachineLive`,
@@ -580,7 +580,7 @@ window) before History opens. (`App/AppDelegate.swift`: `viewModel.onOpenHistory
 - **`N more projects ›`** opens nothing: on every period, `Today` included, it expands the list in
   place ([Usage breakdown](usage-breakdown.md#by-project)).
 
-What History shows is [History v2](history-v2.md#the-page)'s.
+What History shows is the [History window](history.md#the-page)'s.
 
 ## Palette
 
@@ -670,7 +670,7 @@ tests `AppViewModelGlanceTests`, `SQLiteStoreDiscontinuityTests`)
   `CodexPopoverContent.swift`; `StatusCards.swift`; `WelcomeView.swift`.
 - State and tabs: `Packages/KvotarUI/Sources/KvotarUI/ViewModel/AppViewModel.swift`
   (`detectedTools`, `bothUndetected`, `transientSetupTool`, `selectDefaultTab`, `selectTab`,
-  `openSetup`, `openHistory`, `openProjectHistory`, `popoverMaxHeight`, `glance`);
+  `openSetup`, `openHistory`, `popoverMaxHeight`, `glance`);
   `Packages/KvotarUI/Sources/KvotarUI/Model/PopoverDisplay.swift` (`PopoverPhase`, `HintSeverity`,
   `ClaudeDisplayState`, `CodexDisplayState`).
 - Builders: `DisplayFormatter.claude`, `codex`, `phase(for:)`, `recommendation` in

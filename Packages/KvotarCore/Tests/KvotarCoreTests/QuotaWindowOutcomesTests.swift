@@ -1,7 +1,8 @@
 import XCTest
 @testable import KvotarCore
 
-/// Pins the quota-window fold behind Explore quota (REV-93 §4 / D-115 — STEP_181).
+/// Pins the quota-window fold behind the History page's limit facts and the forecast's shadow
+/// tables (REV-93 §4 / D-115 — STEP_181).
 ///
 /// Every case here is a claim the classifier must refuse to make: it must not merge two windows,
 /// must not lend one window's width to another, must not call a half-watched window finished, and

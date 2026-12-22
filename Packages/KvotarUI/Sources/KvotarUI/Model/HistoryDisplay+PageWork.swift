@@ -1,7 +1,7 @@
 import Foundation
 import KvotarCore
 
-// The History page's Work table (docs/spec/history-v2.md, "The Work table"). Nothing is added up
+// The History page's Work table (docs/spec/history.md, "The Work table"). Nothing is added up
 // across the two tools.
 extension HistoryDisplay {
 

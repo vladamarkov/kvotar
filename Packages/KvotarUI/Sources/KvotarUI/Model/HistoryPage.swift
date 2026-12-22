@@ -1,7 +1,7 @@
 import Foundation
 import KvotarCore
 
-/// The period the History page shows (docs/spec/history-v2.md, "The period"): whole local days
+/// The period the History page shows (docs/spec/history.md, "The period"): whole local days
 /// ending now. Rolling, never calendar weeks or months.
 public enum HistoryPeriod: CaseIterable, Sendable, Equatable {
     case sevenDays, thirtyDays, twelveMonths
@@ -35,8 +35,8 @@ public enum HistoryPeriod: CaseIterable, Sendable, Equatable {
     }
 }
 
-/// Every string of the History page, typed, for the view to print (docs/spec/history-v2.md,
-/// "Step C"). The view computes nothing: it styles each line by its role and never parses one.
+/// Every string of the History page, typed, for the view to print (docs/spec/history.md,
+/// "Step C — the display model"). The view computes nothing: it styles each line by its role and never parses one.
 /// Built by `HistoryDisplay.page`.
 public struct HistoryPage: Sendable, Equatable {
 
@@ -75,7 +75,7 @@ public struct HistoryPage: Sendable, Equatable {
         }
     }
 
-    /// One local day of the Active days squares (docs/spec/history-v2.md, "Active days").
+    /// One local day of the Active days squares (docs/spec/history.md, "The Work table").
     public struct DaySquare: Sendable, Equatable {
         public enum Fill: Sendable, Equatable {
             /// No square drawn: outside the period, or a day before the tool's records start with

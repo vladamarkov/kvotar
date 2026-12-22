@@ -110,7 +110,7 @@ public actor EstimatedValueEngine {
     }
 
     /// Whether `model` is priced at the provider fallback by the loaded table rather than by its
-    /// own row — the History recap's `≈` (REV-104 §2.3, STEP_228). The same exact-match rule as
+    /// own row — the History work facts' `valueIsApproximate` (REV-104 §2.3, STEP_228). The same exact-match rule as
     /// `resolvePricing`, provider agreement included, without its logging or collection side
     /// effects. A `nil` model has no row and takes the fallback. No table prices nothing, so
     /// nothing is approximate: false.

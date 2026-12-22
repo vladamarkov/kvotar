@@ -3,7 +3,7 @@ import XCTest
 import KvotarCore
 @testable import KvotarUI
 
-/// The Active days squares (docs/spec/history-v2.md, "Active days"): one square per local day,
+/// The Active days squares (docs/spec/history.md, "The Work table"): one square per local day,
 /// filled at four levels against the tool's busiest day, outlined where the records cover a day
 /// without work, blank where they do not; one row on `7 days` and `30 days`, a labelled year grid
 /// across both columns on `12 months`.

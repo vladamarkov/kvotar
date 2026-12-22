@@ -1,6 +1,6 @@
 import Foundation
 
-/// One tool's limit facts for a date range (docs/spec/history-v2.md, "One record, many dates"):
+/// One tool's limit facts for a date range (docs/spec/history.md, "One record, many dates"):
 /// how often access closed, how each limit's windows ended, and the dated changes. The record is
 /// one `Window` per limit and window, with its own dates, peak, first hit and plans; every count is
 /// a view over those the range holds. The range only selects: a stop counts by a closing that

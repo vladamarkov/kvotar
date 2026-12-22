@@ -1,7 +1,7 @@
 import XCTest
 @testable import KvotarCore
 
-/// One account per History page (docs/spec/history-v2.md, "The page"): the limit read and the
+/// One account per History page (docs/spec/history.md, "Opening and living"): the limit read and the
 /// work read each look the owner up in their own transaction, and the page is returned only when
 /// both agree with a look taken after them. Switches are committed between the two reads, after
 /// both, and on an account's first proof. Every reading, request and account is invented.

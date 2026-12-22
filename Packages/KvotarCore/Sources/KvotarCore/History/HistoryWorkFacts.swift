@@ -1,6 +1,6 @@
 import Foundation
 
-/// One tool's work on this Mac for a date range (docs/spec/history-v2.md, "The Work table"), and
+/// One tool's work on this Mac for a date range (docs/spec/history.md, "The Work table"), and
 /// where its local records start. The tokens, projects, models, sessions and value are the
 /// popover's own report of the same dates (`DailyLocalReport`), so the two agree; the days and the
 /// range before are of the same read.

@@ -132,7 +132,7 @@ Rules behind the table:
   greyed**, including from the app window's own `⋯`, where it brings the window forward. Reason: a
   rule that greys it there would be one more thing to explain than the no-op it prevents.
 - **History…** opens the History page on `30 days` (`HistoryWindowController.show`), as the
-  popover's `History ›` footer does ([History v2](history-v2.md#the-period)). The ellipsis follows the macOS convention for an item that opens something.
+  popover's `History ›` footer does ([History window](history.md#the-period)). The ellipsis follows the macOS convention for an item that opens something.
 - **Save Diagnostics…** ships in every build channel: it is the support path, not an extra for test builds.
   The ellipsis says the click does not finish the job (it ends in Finder).
 - **The extended-diagnostics title** reads **Turn Off Extended Diagnostics…** while capture is on

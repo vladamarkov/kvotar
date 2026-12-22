@@ -3,7 +3,7 @@ import XCTest
 import KvotarCore
 @testable import KvotarUI
 
-/// The squares' own hover label: which day a point falls on (docs/spec/history-v2.md, "Active
+/// The squares' own hover label: which day a point falls on (docs/spec/history.md, "Active
 /// days"). Every square of a real page, at its centre and at every corner of its own place, maps
 /// to that square and no other; a blank square and the space around the squares map to none.
 final class HistoryPageHoverTests: HistoryPageTestCase {

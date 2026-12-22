@@ -3,7 +3,7 @@ import XCTest
 import KvotarCore
 @testable import KvotarUI
 
-/// The History page's Changes cell (docs/spec/history-v2.md, "The Limits table"): at most two
+/// The History page's Changes cell (docs/spec/history.md, "The Limits table"): at most two
 /// summaries per tool, the plan's and the account's, and under the plan's how many finished weeks
 /// were on the plan left.
 final class HistoryPageChangesTests: HistoryPageTestCase {

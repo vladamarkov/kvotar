@@ -1,7 +1,7 @@
 import Foundation
 import KvotarCore
 
-// The History page's display model (docs/spec/history-v2.md, "Step C"): every string of the page,
+// The History page's display model (docs/spec/history.md, "Step C — the display model"): every string of the page,
 // built from each tool's limit facts and work facts. Pure: no store, no clock but `now`, no view.
 // Every date is written in the injected calendar's time zone.
 //

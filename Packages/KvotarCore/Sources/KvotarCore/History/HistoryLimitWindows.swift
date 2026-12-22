@@ -1,7 +1,7 @@
 import Foundation
 
 // How the evidence of `SQLiteStore.readHistoryEvidence` becomes the facts of a date range
-// (docs/spec/history-v2.md, "One record, many dates"). Each window's actual end is worked out
+// (docs/spec/history.md, "One record, many dates"). Each window's actual end is worked out
 // first; only then is it decided which readings are its own, whether it finished and how close to
 // its end it was last read. Nothing here has its own rule for a stop or a window: `StopReader`, the
 // window fold (`QuotaWindowOutcomes`), the plan check's window ends (`LimitWeeks.windowSpans`) and

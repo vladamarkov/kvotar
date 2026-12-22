@@ -121,8 +121,8 @@ public struct QuotaWindowOutcome: Sendable, Equatable, Identifiable {
     }
 
     /// How long before the window ended the last reading was taken (STEP_227; measured to
-    /// `endedAt` since STEP_228). The recap marks a weekly line whose gap is large, because the
-    /// final use may be higher than what was seen.
+    /// `endedAt` since STEP_228). A large gap means the final use may be higher than what was
+    /// seen. No screen reads it since the old History modes went; the fold's tests pin it.
     public var lastReadingGap: TimeInterval { endedAt.timeIntervalSince(lastObservedAt) }
 }
 

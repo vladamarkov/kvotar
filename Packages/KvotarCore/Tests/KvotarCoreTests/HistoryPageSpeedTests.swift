@@ -2,7 +2,7 @@ import GRDB
 import XCTest
 @testable import KvotarCore
 
-/// How long the History page's two reads take for each period (docs/spec/history-v2.md, Known
+/// How long the History page's two reads take for each period (docs/spec/history.md, Known
 /// gaps, "Speed"). Runs only when `KVOTAR_HISTORY_TIMING` is set, and is otherwise an ordinary
 /// test that does nothing: `make test` never seeds the year. Meant for a release build:
 ///

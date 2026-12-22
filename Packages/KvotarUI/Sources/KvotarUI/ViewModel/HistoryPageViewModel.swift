@@ -1,7 +1,7 @@
 import Foundation
 import KvotarCore
 
-/// The History page's state (docs/spec/history-v2.md, "The page" and "The period"): the page on
+/// The History page's state (docs/spec/history.md, "Opening and living" and "The period"): the page on
 /// screen, the period asked for, and the three pages held in memory while the window is open.
 /// The pages come finished from `load`, so this holds no facts and formats nothing.
 ///

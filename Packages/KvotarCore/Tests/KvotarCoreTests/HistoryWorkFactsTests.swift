@@ -2,7 +2,7 @@ import GRDB
 import XCTest
 @testable import KvotarCore
 
-/// The work facts for a date range (docs/spec/history-v2.md, "The Work table" and "Coverage").
+/// The work facts for a date range (docs/spec/history.md, "The Work table" and "Coverage").
 /// Requests and polls go through the real writers, then the real History reader. Every request,
 /// folder, account and date is invented.
 final class HistoryWorkFactsTests: XCTestCase {

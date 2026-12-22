@@ -661,7 +661,7 @@ they matter at the first launch after an update, when a pass runs.
   shown either. The popover's local section shows its loading state (`Loading local activity…`)
   as soon as the pass starts, and a daily read that began on the other side of the pass's start or
   end is dropped and read again (`localReadEpoch`). An open History window drops its content and
-  waits under its own loading state ([History](history.md#the-30-day-report)). A monthly-meter
+  waits under its own loading state ([History](history.md#whose-history-it-is)). A monthly-meter
   rise that spans the pass is not filed to this Mac or elsewhere: the high-water mark moves and the
   rise stays unattributed
   ([credits and monthly limits](credits-and-monthly-limits.md#the-monthly-attribution-split),
@@ -1052,7 +1052,7 @@ oldest stored request among the sessions shown, but no earlier than the day 90 d
 first watched the tool, on any account. Reason: the first sweep reads the files changed in the last
 90 days, and one old request inside a long-lived file can lie months before the next. Days just after
 the date can still be thin where the tool had already deleted a session file. The full rule, and when
-the date is not established, is on [History v2](history-v2.md#coverage).
+the date is not established, is on [History](history.md#coverage).
 (`SQLiteStore.readHistoryWork`, `HistoryWorkFacts.recordsStart`; test `HistoryWorkFactsTests`)
 
 ## Worktrees

@@ -4,7 +4,7 @@ import SwiftUI
 import KvotarCore
 import KvotarUI
 
-/// The History window (docs/spec/history-v2.md, "The page", "The period"): one window, kept when
+/// The History window (docs/spec/history.md, "Opening and living", "The period"): one window, kept when
 /// closed, dark, opened on `30 days` by every way in, and loaded once per open or focus. The
 /// window is never put on screen: `present` records.
 @MainActor
@@ -140,7 +140,7 @@ final class HistoryWindowControllerTests: XCTestCase {
         controller.windowForTesting?.close()
     }
 
-    /// The page keeps at least 560 × 420 of content (docs/spec/history-v2.md, "The look"): after
+    /// The page keeps at least 560 × 420 of content (docs/spec/history.md, "The look"): after
     /// layout, after a resize below it, and after a saved frame that was smaller. SwiftUI never
     /// sizes the window.
     func testTheContentNeverGoesBelowItsMinimum() async throws {

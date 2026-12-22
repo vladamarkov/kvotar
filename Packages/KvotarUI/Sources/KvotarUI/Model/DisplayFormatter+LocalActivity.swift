@@ -154,7 +154,7 @@ extension DisplayFormatter {
             if moreCount > 0 {
                 let label = "\(moreCount) more project\(moreCount == 1 ? "" : "s")"
                 // The recency marker never moves to a hidden project. Every period, `Today`
-                // included, opens the hidden rows in place (docs/spec/history-v2.md, "What goes
+                // included, opens the hidden rows in place (docs/spec/history.md, "What went
                 // away").
                 overflow = .expands(label: label, hidden: report.projects
                     .dropFirst(picked.rows.count).map { row($0, newest: false) })
