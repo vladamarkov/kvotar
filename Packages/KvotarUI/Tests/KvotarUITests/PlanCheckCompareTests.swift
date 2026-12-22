@@ -539,23 +539,37 @@ final class PlanCheckCompareTests: XCTestCase {
         XCTAssertNil(gap.track)
     }
 
-    /// A week whose use passed today's allowance widens the rail for every row, whatever the
-    /// target; a model's 121% doesn't move with which limits are projected.
+    /// A8, review 1 finding 7: a Fable week at 300% of today's allowance (three refills) widens
+    /// the rail to 300% for every target, Pro included, where Fable has no bar: the weekly row
+    /// stays at 14/300 and each track is its allowance over 300; the Fable row runs past its track.
     func testABusyModelWeekWidensTheRailForEveryTarget() throws {
         let day = 86_400.0
         let f = try Self.max(weekly: { _ in 14 }, five: 12, fable: { t in
             switch t {
-            case 53 * day..<55 * day: return 84
-            case 55 * day..<55.5 * day: return 30
-            case 55.5 * day..<59 * day: return 67
+            case 52 * day..<53 * day, 53.5 * day..<55 * day, 55.5 * day..<58.5 * day: return 100
+            case 53 * day..<53.5 * day, 55 * day..<55.5 * day: return 0
             default: return 10
             }
         })
-        let fills = [nil, Self.pro, Self.ultra, .custom(percent: 50)].map { (t: PlanComparison.Target?) in
-            (try? rows(sheet(f, t), "Weekly").first?.fill) ?? nil
+        let rail = 300.0
+        let targets: [(PlanComparison.Target?, Double)] = [(nil, 100), (Self.pro, 20), (Self.ultra, 200), (.custom(percent: 50), 50)]
+        for (target, allowance) in targets {
+            let s = sheet(f, target)
+            let label = String(describing: target)
+            let weekly = try XCTUnwrap(try rows(s, "Weekly").first)
+            XCTAssertEqual(try XCTUnwrap(weekly.fill), 14 / rail, accuracy: 1e-9, label)
+            XCTAssertEqual(try XCTUnwrap(weekly.track), allowance / rail, accuracy: 1e-9, label)
+            XCTAssertFalse(weekly.over, label)
+            let fable = try XCTUnwrap(try rows(s, "Fable weekly").first)
+            if target == Self.pro {
+                XCTAssertNil(fable.fill, "no Fable ratio to Pro: no bar")
+                continue
+            }
+            XCTAssertEqual(try XCTUnwrap(fable.fill), 1, accuracy: 1e-9, "300% fills the widened rail: \(label)")
+            XCTAssertTrue(fable.over, label)
+            XCTAssertEqual(try XCTUnwrap(fable.track), (target == Self.ultra ? 200 : allowance) / rail, accuracy: 1e-9, label)
         }
-        XCTAssertEqual(Set(fills).count, 1, "\(fills)")
-        XCTAssertEqual(try XCTUnwrap(fills[0]), 14 / 200, accuracy: 1e-9, "121% stays inside the 200% rail")
+        XCTAssertEqual(try rows(sheet(f, nil), "Fable weekly").first?.value, "≥300%")
     }
 
     /// Claude Pro: the scale reaches the largest named plan (Ultra, 1000%), and the rail with it.
@@ -671,12 +685,19 @@ final class PlanCheckCompareTests: XCTestCase {
         XCTAssertTrue(ranged.allSatisfy { $0.contains(" – ") && ($0.contains("am") || $0.contains("pm")) }, "\(ranged)")
         XCTAssertTrue(s.rangeLabels)
         for row in weekly { XCTAssertTrue(row.spoken.hasPrefix(row.label + ":"), row.spoken) }
-        // The verdict names a window by the same words.
-        let said = ([s.summaryTitle] + s.summary).joined(separator: " ")
-        for label in ranged where said.contains(label.components(separatedBy: " – ")[0]) {
-            XCTAssertTrue(said.contains(label), "\(label) in \(said)")
-        }
-        XCTAssertFalse(said.contains("of the 8 weeks"), "the rows shown, not the range: \(said)")
+        // At 90% a same-day window decides: the verdict names it by its row's words and counts
+        // the rows shown, as windows.
+        let decided = sheet(f, .custom(percent: 90))
+        let decidedRows = try rows(decided, "Weekly")
+        XCTAssertEqual(decided.summaryTitle, "This allowance looks too small.")
+        let shown = decidedRows.filter { $0.fill != nil }.count
+        let over = decidedRows.filter(\.over).count
+        XCTAssertLessThan(shown, 8, "a short denominator")
+        XCTAssertGreaterThan(over, 0)
+        let leads = ranged.compactMap { label in decidedRows.first { $0.label == label }.map { row in
+            "Your weekly use would have been over it in \(over) of \(shown) windows. The busiest was the window \(label), at \(row.value)."
+        } }
+        XCTAssertTrue(leads.contains(decided.lead ?? ""), "\(decided.lead ?? "-") not one of \(leads)")
     }
 }
 

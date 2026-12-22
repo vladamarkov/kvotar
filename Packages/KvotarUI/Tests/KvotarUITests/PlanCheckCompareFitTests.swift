@@ -80,6 +80,52 @@ final class PlanCheckCompareFitTests: XCTestCase {
 
     /// A5: one mounted sheet; at each width the slider's frame, the weeks control's position and
     /// the body's origin are the same for every target, the long verdict included.
+    /// G1: the allowance's end is a 1 pt line taller than the bar, so the track is readable
+    /// without the grey's contrast: drawn where the track ends, nowhere else above the bar.
+    func testTheTrackEndIsMarked() throws {
+        func alphaAbove(_ fill: Double, _ track: Double, at xs: [Int]) throws -> [CGFloat] {
+            let renderer = ImageRenderer(content: PlanCheckCompareRail(fill: fill, track: track).frame(width: 200, height: 14))
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            let rep = NSBitmapImageRep(cgImage: image)
+            // Row 1: above the 8 pt bar, which spans rows 3 to 10.
+            return xs.map { rep.colorAt(x: $0, y: 1)?.alphaComponent ?? 0 }
+        }
+        let half = try alphaAbove(0.1, 0.5, at: [100, 60, 20, 150])
+        XCTAssertGreaterThan(half[0], 0.5, "the edge at the track's end")
+        XCTAssertEqual(Array(half.dropFirst()), [0, 0, 0], "nothing else above the bar")
+        let over = try alphaAbove(0.8, 0.25, at: [50, 120])
+        XCTAssertGreaterThan(over[0], 0.5, "the edge stays where the over part starts")
+        XCTAssertEqual(over[1], 0)
+        XCTAssertGreaterThan(try alphaAbove(0.1, 1, at: [199])[0], 0.5, "inside the rail at its end")
+    }
+
+    /// A8, review 1 finding 7: use within the allowance is blue (amber when exactly full), use
+    /// past it red from the track's end on, and nothing red at the boundary itself.
+    func testTheOverflowIsRedFromTheTrackEnd() throws {
+        func pixels(_ view: some View, width: CGFloat, at xs: [Int], y: Int) throws -> [NSColor] {
+            let renderer = ImageRenderer(content: view.frame(width: width, height: 14))
+            renderer.scale = 1
+            let rep = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            return try xs.map { try XCTUnwrap(rep.colorAt(x: $0, y: y)?.usingColorSpace(.sRGB)) }
+        }
+        func colour(_ c: Color) throws -> NSColor { try pixels(Rectangle().fill(c), width: 4, at: [2], y: 7)[0] }
+        func same(_ a: NSColor, _ b: NSColor) -> Bool {
+            abs(a.redComponent - b.redComponent) < 0.02 && abs(a.greenComponent - b.greenComponent) < 0.02
+                && abs(a.blueComponent - b.blueComponent) < 0.02
+        }
+        let (red, blue, amber) = (try colour(Theme.red), try colour(Theme.blue), try colour(Theme.amber))
+        // Use at 80% of the rail, the allowance at 25%: blue to 50 pt, red from 52 to 160.
+        let over = try pixels(PlanCheckCompareRail(fill: 0.8, track: 0.25), width: 200, at: [20, 45, 60, 150, 170], y: 7)
+        XCTAssertTrue(same(over[0], blue) && same(over[1], blue), "within: \(over)")
+        XCTAssertTrue(same(over[2], red) && same(over[3], red), "past the allowance: \(over)")
+        XCTAssertFalse(same(over[4], red), "the red stops at the use: \(over[4])")
+        // Exactly full: amber to the track's end, no red anywhere past it.
+        let full = try pixels(PlanCheckCompareRail(fill: 0.5, track: 0.5, full: true), width: 200, at: [40, 95, 106, 150], y: 7)
+        XCTAssertTrue(same(full[0], amber) && same(full[1], amber), "\(full)")
+        XCTAssertFalse(same(full[2], red) || same(full[3], red), "\(full)")
+    }
+
     func testTheHeaderKeepsItsHeightForEveryTarget() throws {
         let state = try XCTUnwrap(PlanCheckPreviews.state("compare-max-ultra", table: PlanCheckTestTable.load()))
         let vm = state.viewModel
@@ -129,6 +175,90 @@ final class PlanCheckCompareFitTests: XCTestCase {
             }
             w.window.contentView = nil
         }
+    }
+
+    /// A click at the middle of a placed frame, as the window receives it.
+    private func click(_ w: Window, _ frame: CGRect) {
+        let point = NSPoint(x: frame.midX, y: w.hosting.bounds.height - frame.midY)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: w.window.windowNumber, context: nil, eventNumber: 0,
+                                           clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+            if let event, let target = w.hosting.hitTest(w.hosting.convert(point, from: nil)) {
+                type == .leftMouseDown ? target.mouseDown(with: event) : target.mouseUp(with: event)
+            }
+        }
+        settle(w.window)
+    }
+
+    /// Review 1, finding 7 (A7): `Details ›` opens the remaining lines and `Hide details` closes
+    /// them again, clicked in the mounted sheet.
+    func testDetailsOpenAndClose() throws {
+        let state = try XCTUnwrap(PlanCheckPreviews.state("compare-max-ultra", table: PlanCheckTestTable.load()))
+        let sheet = try XCTUnwrap(state.viewModel.compareSheet)
+        XCTAssertFalse(sheet.details.isEmpty)
+        let w = mount(state.viewModel, width: 428, height: 900)
+        XCTAssertNil(w.placed.frames[.details], "closed at first")
+        let link = try XCTUnwrap(w.placed.frames[.detailsLink], "no Details link")
+        click(w, link)
+        let shown = try XCTUnwrap(w.placed.frames[.details], "Details didn't open")
+        XCTAssertGreaterThan(shown.height, 14 * CGFloat(sheet.details.count) - 1, "every line: \(shown)")
+        XCTAssertGreaterThanOrEqual(shown.minY, link.maxY, "under the link")
+        w.placed.frames[.details] = nil
+        click(w, try XCTUnwrap(w.placed.frames[.detailsLink]))
+        XCTAssertNil(w.placed.frames[.details], "Details didn't close")
+        click(w, try XCTUnwrap(w.placed.frames[.detailsLink]))
+        XCTAssertNotNil(w.placed.frames[.details], "and opens again")
+        w.window.contentView = nil
+    }
+
+    /// Review 1, finding 7 (R8): two Codex windows that end on one day, labelled by their ranges
+    /// with times, are drawn whole in the narrowest sheet: no label is cut.
+    func testRangeLabelsAreWholeAtTheNarrowestWidth() throws {
+        typealias F = PlanCheckFixtures
+        let (d, h) = (F.day, F.hour)
+        let table = try PlanCheckTestTable.load()
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        func window(from: TimeInterval, due: TimeInterval, end: TimeInterval?, to: TimeInterval = 0, weekly: Double) {
+            var t = from
+            let last = end.map { $0 - 2 * h } ?? to
+            while t <= last {
+                let late = end.map { t >= $0 - d } ?? false
+                r.write(r.codex(five: F.L(4, t + 5 * h), weekly: F.L(late ? weekly : min(weekly, 10), due), at: t), at: t)
+                t += 4 * h
+            }
+        }
+        window(from: 25 * d, due: 32 * d, end: 32 * d, weekly: 20)
+        window(from: 32 * d, due: 39 * d, end: 36 * d, weekly: 94)
+        window(from: 36 * d, due: 43 * d, end: 41 * d, weekly: 97)
+        window(from: 41 * d, due: 48 * d, end: 41 * d + 8 * h, weekly: 97)
+        window(from: 41 * d + 8 * h, due: 48 * d + 8 * h, end: nil, to: 47 * d, weekly: 20)
+        let result = r.evaluate(asOf: 47 * d, table: table)
+        let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, table: table, now: F.base + 47 * d))
+        let vm = PlanCheckViewModel(tools: [.codex], selected: .codex, load: { _, _ in .panel(panel) },
+                                    save: { _, _, _ in }, copy: { _ in true }, clock: .fixed(F.base + 47 * d))
+        vm.seed(.codex, account: F.codexKey, content: .available(panel))
+        vm.select(.codex)
+        vm.open(.comparison)
+        let sheet = try XCTUnwrap(vm.compareSheet)
+        let weekly = try XCTUnwrap(sheet.limits.first { $0.name == "Weekly" })
+        let ranged = weekly.rows.map(\.label).filter { !$0.hasPrefix("Week to ") }
+        XCTAssertEqual(ranged.count, 2, "\(ranged)")
+        let w = mount(vm, width: 360, height: 1200)
+        snapshot(w, "compare-codex-same-day-360")
+        for label in ranged {
+            XCTAssertTrue(label.contains("am") || label.contains("pm"), label)
+            let frame = try XCTUnwrap(w.placed.frames[.label(label)], "\(label) not drawn")
+            // What the label needs at its column's width, with no line limit.
+            let need = ImageRenderer(content: Text(label).font(.system(size: 12))
+                .fixedSize(horizontal: false, vertical: true).frame(width: 128, alignment: .leading))
+            let needed = try XCTUnwrap(need.nsImage?.size.height)
+            let line = try XCTUnwrap(ImageRenderer(content: Text("Mar").font(.system(size: 12)).fixedSize()).nsImage?.size.height)
+            XCTAssertLessThanOrEqual(needed, 2 * line + 1, "\(label) needs more than two lines")
+            XCTAssertGreaterThanOrEqual(frame.height + 0.5, needed, "\(label) cut: \(frame) < \(needed)")
+            XCTAssertLessThanOrEqual(frame.width, 128.5, "\(label): \(frame)")
+        }
+        w.window.contentView = nil
     }
 
     /// The short sheet: the weeks control in the frame, the body with a visible height.

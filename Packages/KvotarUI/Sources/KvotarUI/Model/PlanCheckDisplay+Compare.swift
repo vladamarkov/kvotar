@@ -476,8 +476,11 @@ extension PlanCheckDisplay {
             title = target == nil
                 ? "Your \(limitName(limit)) limit is too small on \(planName(plans) ?? "your current plan")."
                 : "\(targetName) looks too small."
-            let counted = Set(c.weeks.filter { $0.limit == limit && $0.share != nil }.map(\.period)).count
-            lines.append("Your \(limitName(limit)) use would have been over it in \(weeks) of \(counted) \(counted == 1 ? "week" : "weeks"). The busiest was \(when(worst)), at \(share(worst)).")
+            let periods = Array(Set(c.weeks.filter { $0.limit == limit && $0.share != nil }.map(\.period)))
+            let counted = periods.count
+            // Rows labelled as windows are counted as windows, as the gap line counts them.
+            let noun = unit(c, periods) == "windows" ? (counted == 1 ? "window" : "windows") : (counted == 1 ? "week" : "weeks")
+            lines.append("Your \(limitName(limit)) use would have been over it in \(weeks) of \(counted) \(noun). The busiest was \(when(worst)), at \(share(worst)).")
         case .full(let limit, let worst):
             title = "Your busiest week would use the full allowance."
             lines.append("Your \(limitName(limit)) use in \(when(worst)) would fill it exactly, with no room to spare.")

@@ -49,9 +49,10 @@ struct PlanCheckCompareSheetView: View {
     var scrolls = true
     /// Pictures and tests open `Details` from the start.
     var detailsOpen = false
-    /// The fit test's probe: where the slider, the range selector and the scrolling body were placed.
+    /// The fit test's probe: where the slider, the range selector, the scrolling body, the
+    /// Details link, the open Details and each row's label were placed.
     var placed: ((Part, CGRect) -> Void)? = nil
-    enum Part { case slider, ranges, body }
+    enum Part: Hashable { case slider, ranges, body, detailsLink, details, label(String) }
     @State private var optionsOpen = false
     @State private var detailsToggled = false
 
@@ -132,6 +133,7 @@ struct PlanCheckCompareSheetView: View {
                 let open = detailsOpen != detailsToggled
                 PlanCheckLink(title: open ? sheet.hideDetailsLabel : sheet.detailsLabel) { detailsToggled.toggle() }
                     .fixedSize()
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.detailsLink, $0) }
                     .accessibilityAddTraits(open ? .isSelected : [])
                 if open {
                     VStack(alignment: .leading, spacing: 4) {
@@ -140,6 +142,7 @@ struct PlanCheckCompareSheetView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.details, $0) }
                 }
             }
             if let assumes = sheet.assumes {
@@ -305,6 +308,7 @@ struct PlanCheckCompareSheetView: View {
                 .lineLimit(sheet.rangeLabels ? 2 : 1)
                 .minimumScaleFactor(sheet.rangeLabels ? 1 : 0.85)
                 .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.label(row.label), $0) }
                 .frame(width: labelWidth, alignment: .leading)
             PlanCheckCompareRail(fill: row.fill, track: row.track, full: row.full)
                 .frame(minWidth: 52)
@@ -360,6 +364,11 @@ struct PlanCheckCompareRail: View {
                             .frame(width: w * (min(1, fill) - track), height: 8)
                             .offset(x: w * track)
                     }
+                    // The allowance's end, drawn as the old 100% line was: readable without
+                    // relying on the grey track's contrast against the rail.
+                    Rectangle().fill(Theme.textSecondary)
+                        .frame(width: 1, height: 14)
+                        .offset(x: Swift.min(w - 1, w * track))
                 }
             }
             .frame(maxHeight: .infinity)
