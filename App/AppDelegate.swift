@@ -643,16 +643,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             historyWindow?.accountChanged()
         }
         // Both ways in open the ordinary page, on `30 days`: the status-item menu item, and the
-        // popover's footer `History ›`.
-        menuBarController.onOpenHistory = { [weak historyWindow] in historyWindow?.show() }
-        // STEP_204: the footer closes the active **quota surface**, popover or window — a
-        // transient popover, or a window, left behind a new key window is a stale sheet the user
-        // must dismiss separately. History keeps its own controller and is not routed by the
-        // presenter (REV-99 §2.3a). No destination is passed on.
-        viewModel.onOpenHistory = { [weak surfacePresenter, weak historyWindow] _ in
-            surfacePresenter?.closeActiveSurface()
-            historyWindow?.show()
-        }
+        // popover's footer `History ›`, which first closes the active quota surface (STEP_204).
+        historyWindow.connect(menuItem: &menuBarController.onOpenHistory, popover: viewModel,
+                              closeActiveSurface: { [weak surfacePresenter] in
+                                  surfacePresenter?.closeActiveSurface()
+                              })
         setUpPlanCheck(coordinator: coordinator)
         // Wake-from-sleep → force an immediate re-poll. A suspended `Task.sleep` otherwise leaves
         // the popover on the pre-sleep snapshot (stale % / expired countdown after a mid-sleep

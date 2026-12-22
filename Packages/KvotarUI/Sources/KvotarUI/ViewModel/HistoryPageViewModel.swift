@@ -6,14 +6,17 @@ import KvotarCore
 /// holds no facts and formats nothing.
 ///
 /// - Every ordinary open starts on `30 days` (`prepareForOpen`); a focus keeps the period.
-/// - One load at a time. A reload asked while a load of the same period and the same account is
-///   running, with no data change signalled, is absorbed. A data change (`reloadAfterChange`) or
-///   another period queues exactly one load after the one running.
+/// - One load at a time. A reload asked while a load of the period asked for runs is answered by
+///   that load. Rows that changed while a load ran (`reloadAfterChange`) owe exactly one more load.
+///   A period asked for while another loads is read when that load lands, if it is still asked
+///   for and not already on screen: a choice taken back reads nothing.
 /// - A load never blanks the page. The page and the period it shows are committed together when
 ///   the load lands. A result for a period no longer asked for is dropped.
 /// - The switch moves at once. While the page on screen is another period's, it is drawn dimmed
-///   (`isDimmed`) with a small progress mark beside the switch; a period that could not be read
-///   sets the switch back.
+///   (`isDimmed`), hidden from accessibility, with a small progress mark beside the switch; a
+///   period that could not be read sets the switch back.
+/// - Closing the window drops the running load and anything owed; the page stays for the next
+///   open, which loads `30 days`.
 /// - An account change empties the page at once, open window or not, and drops what was read
 ///   before it. Only an open window loads again; a closed one loads at its next open.
 @MainActor
@@ -31,16 +34,19 @@ public final class HistoryPageViewModel: ObservableObject {
     /// The page on screen is another period's than the one asked for: drawn dimmed, with the
     /// progress mark beside the switch, and not read as current.
     public var isDimmed: Bool { page != nil && shown != target }
+    /// The page's content may be read by accessibility: not while it is another period's.
+    public var contentIsAccessible: Bool { !isDimmed }
+    /// What the progress mark beside the switch says, while it is shown.
+    public var progressLabel: String? { isDimmed ? HistoryDisplay.pageLoadingText : nil }
 
     private let load: (HistoryPeriod) async -> HistoryPage?
     private var running: Task<Void, Never>?
     private var runningPeriod: HistoryPeriod?
-    private var runningEpoch = 0
-    /// Raised at every account change: a load begun under another value is dropped.
-    private var accountEpoch = 0
-    /// One more load is owed after the running one: the rows changed, another period was asked
-    /// for, or an open window's account changed. A closed window owes none.
-    private var followUp = false
+    /// Raised at every account change and every close: a load begun under another value is
+    /// dropped when it lands.
+    private var generation = 0
+    /// The rows changed while a load ran: one more load of the period asked for is owed.
+    private var refreshOwed = false
 
     public init(load: @escaping (HistoryPeriod) async -> HistoryPage?) {
         self.load = load
@@ -59,18 +65,17 @@ public final class HistoryPageViewModel: ObservableObject {
         target = .opening
     }
 
-    /// An open or a focus. Absorbed by a running load of the same period under the same account;
-    /// otherwise one load, now or after the running one.
+    /// An open or a focus: one load, unless a load of the period asked for runs and answers it.
+    /// A load of another period running: one load of the period asked for is owed after it.
     public func reload() {
         guard running != nil else { return start() }
-        if runningPeriod == target, runningEpoch == accountEpoch { return }
-        followUp = true
+        if runningPeriod != target { refreshOwed = true }
     }
 
     /// The rows changed: one more load, after the running one if any, keeping the period and the
     /// page until it lands.
     public func reloadAfterChange() {
-        if running != nil { followUp = true } else { start() }
+        if running != nil { refreshOwed = true } else { start() }
     }
 
     /// The reader picked a period. The switch moves now; the page follows when it lands. Back to
@@ -79,43 +84,53 @@ public final class HistoryPageViewModel: ObservableObject {
     public func select(_ period: HistoryPeriod) {
         guard period != target else { return }
         target = period
-        guard shown != period else { return }
-        if running == nil { start() } else { followUp = true }
+        if running == nil, shown != period { start() }
+    }
+
+    /// The window closed: the running load is cancelled and dropped, nothing owed is read. The
+    /// page stays; the next open loads.
+    public func close() {
+        stop()
     }
 
     /// A tool's account changed: the page goes now and nothing read before comes back. `reload`
-    /// is true for an open window, which loads again on the same period; a closed one forgets any
-    /// queued load and loads at its next open.
+    /// is true for an open window, which loads again on the same period; a closed one loads at
+    /// its next open.
     public func accountChanged(reload: Bool) {
-        accountEpoch += 1
         page = nil
-        running?.cancel()
-        if reload {
-            if running != nil { followUp = true } else { start() }
-        } else {
-            followUp = false
-        }
+        stop()
+        if reload { start() }
     }
 
     // MARK: Loading
 
+    private func stop() {
+        generation += 1
+        running?.cancel()
+        running = nil
+        runningPeriod = nil
+        refreshOwed = false
+        isLoading = false
+    }
+
     private func start() {
-        let period = target, epoch = accountEpoch
+        let period = target, generation = generation
         runningPeriod = period
-        runningEpoch = epoch
-        followUp = false
+        refreshOwed = false
         isLoading = true
         running = Task { [weak self, load] in
             let result = await load(period)
-            self?.landed(result, period: period, epoch: epoch)
+            self?.landed(result, period: period, generation: generation)
         }
     }
 
-    private func landed(_ result: HistoryPage?, period: HistoryPeriod, epoch: Int) {
+    private func landed(_ result: HistoryPage?, period: HistoryPeriod, generation: Int) {
+        // A load from before a close or an account change: its state was already reset.
+        guard generation == self.generation else { return }
         running = nil
         runningPeriod = nil
         isLoading = false
-        if epoch == accountEpoch, period == target {
+        if period == target {
             if let result {
                 page = result
             } else if let shown {
@@ -123,6 +138,7 @@ public final class HistoryPageViewModel: ObservableObject {
                 target = shown
             }
         }
-        if followUp { start() }
+        // Owed: the rows changed meanwhile, or another period is asked for and not on screen.
+        if refreshOwed || (target != period && target != shown) { start() }
     }
 }

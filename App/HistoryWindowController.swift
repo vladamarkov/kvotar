@@ -48,6 +48,20 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         present(window)
     }
 
+    /// Wires both ways in to `show`: the status-item menu item, and the popover's footer
+    /// `History ›`. The footer first closes the active quota surface, popover or window: a
+    /// transient popover, or a window, left behind a new key window is a stale sheet the user
+    /// must dismiss separately (STEP_204). History keeps its own controller and is not routed by
+    /// the presenter (REV-99 §2.3a). A destination the popover still passes is not used.
+    func connect(menuItem: inout (() -> Void)?, popover: AppViewModel,
+                 closeActiveSurface: @escaping () -> Void) {
+        menuItem = { [weak self] in self?.show() }
+        popover.onOpenHistory = { [weak self] _ in
+            closeActiveSurface()
+            self?.show()
+        }
+    }
+
     /// The rows changed for the same account (past sessions got their owners): an open window
     /// loads again, keeps the reader's place and what it shows until the load lands. A closed one
     /// loads at its next open anyway.
@@ -93,5 +107,11 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     /// picked up here.
     func windowDidBecomeKey(_ notification: Notification) {
         viewModel.reload()
+    }
+
+    /// Closing hides the window: what it was reading is dropped and nothing owed is read until
+    /// the next open.
+    func windowWillClose(_ notification: Notification) {
+        viewModel.close()
     }
 }

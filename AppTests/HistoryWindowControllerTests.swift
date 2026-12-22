@@ -35,8 +35,9 @@ final class HistoryWindowControllerTests: XCTestCase {
     private func settle() async { for _ in 0..<20 { await Task.yield() } }
 
     /// Lands the oldest load with a page of the period it asked for.
-    private func land() async {
+    private func land(file: StaticString = #filePath, line: UInt = #line) async {
         await settle()
+        guard !waiting.isEmpty else { return XCTFail("no load is waiting", file: file, line: line) }
         let next = waiting.removeFirst()
         next.resume(returning: page(loads[loads.count - waiting.count - 1]))
         await settle()
@@ -78,28 +79,62 @@ final class HistoryWindowControllerTests: XCTestCase {
         await land()
     }
 
-    /// Both ways in reach `show`: the menu item with no destination, the popover footer with
-    /// none. A destination an older caller still passes is ignored. Each opens on `30 days`.
-    func testEveryOpenStartsOnThirtyDays() async throws {
+    /// Both ways in, wired as the app wires them: after another period was chosen, the menu item
+    /// and the popover's footer each give exactly one `30 days` load; the footer first closes the
+    /// active surface. A focus keeps the period.
+    func testBothWaysInOpenOnThirtyDaysWithOneLoadEach() async throws {
         let controller = make()
-        controller.show()
+        var menuItem: (() -> Void)?
+        let popover = AppViewModel()
+        var surfacesClosed = 0
+        controller.connect(menuItem: &menuItem, popover: popover, closeActiveSurface: { surfacesClosed += 1 })
+
+        let openFromMenu = try XCTUnwrap(menuItem)
+        openFromMenu()
         await land()
         controller.viewModel.select(.twelveMonths)
         await land()
-        XCTAssertEqual(controller.viewModel.page?.period, .twelveMonths)
         controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         XCTAssertEqual(controller.viewModel.target, .twelveMonths, "a focus keeps the period")
         await land()
 
-        controller.show()   // the menu item
-        XCTAssertEqual(controller.viewModel.target, .thirtyDays)
+        var before = loads.count
+        openFromMenu()
+        await settle()
+        XCTAssertEqual(Array(loads.dropFirst(before)), [.thirtyDays], "the menu item: one 30-day load")
         await land()
+
         controller.viewModel.select(.sevenDays)
         await land()
-        controller.show(destination: .projects(provider: .codex, day: Date()))   // an older caller
-        XCTAssertEqual(controller.viewModel.target, .thirtyDays, "the destination is ignored")
+        before = loads.count
+        popover.openHistory()
+        await settle()
+        XCTAssertEqual(surfacesClosed, 1, "the footer closes the active surface first")
+        XCTAssertEqual(Array(loads.dropFirst(before)), [.thirtyDays], "the footer: one 30-day load")
         await land()
         XCTAssertEqual(controller.viewModel.page?.period, .thirtyDays)
+        XCTAssertEqual(presented, 3)
+    }
+
+    /// Closed with periods queued and no account change: nothing more is read while closed, and
+    /// the next open is exactly one `30 days` load.
+    func testClosingStopsItsWork() async throws {
+        let controller = make()
+        controller.show()
+        await land()
+        controller.viewModel.select(.sevenDays)
+        controller.viewModel.select(.twelveMonths)
+        await settle()
+        controller.windowForTesting?.close()
+        await settle()
+        waiting.removeFirst().resume(returning: page(.sevenDays))   // the 7-day read returns late
+        await settle()
+        XCTAssertEqual(loads, [.thirtyDays, .sevenDays], "nothing starts after close")
+        controller.show()
+        await settle()
+        XCTAssertEqual(loads, [.thirtyDays, .sevenDays, .thirtyDays], "the next open: one 30-day load")
+        await land()
+        XCTAssertTrue(waiting.isEmpty)
     }
 
     /// A closed window's account change empties the page and loads nothing until the next open.

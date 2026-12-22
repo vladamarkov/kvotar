@@ -2116,6 +2116,8 @@ final class PollCoordinator {
     /// returned. Bounded, so a tool that keeps switching cannot hold the caller.
     func loadUnderOneAccount<Value>(_ load: () async -> Value?) async -> Value? {
         for _ in 0..<Self.loadAttempts {
+            // A load nobody waits for any more is not read again.
+            if Task.isCancelled { return nil }
             let startedUnder = activation
             let value = await load()
             if activation == startedUnder { return value }
