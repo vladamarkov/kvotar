@@ -162,13 +162,14 @@ final class HistoryPageAcceptanceTests: HistoryPageTestCase {
         }
         for bad in ["Used 1.2M of the allowance", "980k left", "$20 left", "1,000 credits", "45.5 used",
                     "500 credits a week", "2000 tokens",
-                    "Reached at 2,000"] {
+                    "Reached at 2,000", "1,164 sessions of 2,000 credits", "1,164 left"] {
             XCTAssertNotNil(Self.sizeToken(in: bad), bad)
         }
         for good in ["Reached in 2 of 4 finished weeks", "Highest other reading 81%", "Week ending Dec 17: 81%",
                      "About 3h 40m unavailable in total", "About 2d 4h unavailable in total",
                      "GPT-6 weekly limit reached once", "5-hour window reset early on Nov 29 and Dec 6",
-                     "Window changed weekly → 14-day on Dec 3", "3 of the 12 weeks were on Pro", "2 more changes"] {
+                     "Window changed weekly → 14-day on Dec 3", "3 of the 12 weeks were on Pro", "2 more changes",
+                     "1,164 sessions", "25,000 threads"] {
             XCTAssertNil(Self.sizeToken(in: good), good)
             XCTAssertNil(Self.bannedWord(in: good), good)
         }

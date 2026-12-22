@@ -99,6 +99,10 @@ final class HistoryPageWorkTests: HistoryPageTestCase {
                        ["1 session · est. token value ≈ $1,460"])
         let unpriced = page([], [work(approximate: true)], prices: nil)
         XCTAssertEqual(cell(unpriced, "Sessions and est. value"), ["164 sessions"])
+        XCTAssertEqual(cell(page([], [work(sessions: 1_164, value: 12_480)]), "Sessions and est. value"),
+                       ["1,164 sessions · est. token value $12,480"], "a count over a thousand is grouped")
+        XCTAssertEqual(cell(page([], [work(.codex, sessions: 25_000)], prices: nil), "Sessions and est. value", .codex),
+                       ["25,000 threads"])
         XCTAssertEqual(unpriced.footerNotes, ["Work is your current account’s on this Mac."])
     }
 

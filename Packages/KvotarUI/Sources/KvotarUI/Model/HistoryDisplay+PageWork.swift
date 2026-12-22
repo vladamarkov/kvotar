@@ -90,11 +90,21 @@ extension HistoryDisplay {
         return Cell(lines)
     }
 
-    /// `164 sessions · est. token value $1,460`; Codex counts threads. With no price table, the
-    /// count alone.
+    /// A whole count with a thousands separator: `1,164`.
+    static func groupedCount(_ count: Int) -> String {
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.numberStyle = .decimal
+        f.usesGroupingSeparator = true
+        f.groupingSeparator = ","
+        return f.string(from: NSNumber(value: count)) ?? "\(count)"
+    }
+
+    /// `164 sessions · est. token value $1,460`, the count grouped like other whole numbers
+    /// (`1,164 sessions`); Codex counts threads. With no price table, the count alone.
     static func sessionsCell(_ work: HistoryWorkFacts.Work, tool: Tool, priced: Bool) -> Cell {
         let noun = tool == .codex ? "thread" : "session"
-        var text = "\(work.sessions) \(work.sessions == 1 ? noun : noun + "s")"
+        var text = "\(groupedCount(work.sessions)) \(work.sessions == 1 ? noun : noun + "s")"
         if priced {
             text += " · est. token value \(work.valueIsApproximate ? "≈ " : "")\(recapDollars(work.value))"
         }

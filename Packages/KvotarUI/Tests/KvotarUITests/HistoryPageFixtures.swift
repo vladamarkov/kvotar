@@ -92,7 +92,10 @@ class HistoryPageTestCase: XCTestCase {
             }
         }
         let allowed = "^(\\d+%?|\\d+[dhm]|\\d+-(hour|day))$"
-        for raw in text.split(whereSeparator: \.isWhitespace) {
+        // A count of sessions or threads is a count, grouped by thousands: `1,164 sessions`.
+        let counted = text.replacingOccurrences(of: "\\b\\d{1,3}(,\\d{3})+ (sessions|threads)\\b", with: "N $2",
+                                                options: .regularExpression)
+        for raw in counted.split(whereSeparator: \.isWhitespace) {
             let token = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,:;·()"))
             if token.contains("$") { return token }
             guard let first = token.first, first.isNumber else { continue }
