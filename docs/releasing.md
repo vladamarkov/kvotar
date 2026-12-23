@@ -10,10 +10,13 @@ Only the maintainer cuts a release. What a version, a build number and a beta la
 
 1. **Run `make prepare-release` on `main`.** It raises `CURRENT_PROJECT_VERSION` and
    `KVOTAR_PRERELEASE_LABEL` by one in `project.yml`, repeats the new values on the updates and
-   releases page, moves the "Unreleased" lines of [CHANGELOG.md](../CHANGELOG.md) under a new
-   heading, `<version> <label> (<build>) — <date>`, linked to the tag's GitHub Release, and pushes
-   the commit `Bump to <version> <label> (<build>)`. It refuses when the tree is dirty, `main` is
-   behind `origin/main` or "Unreleased" is empty.
+   releases page and opens a [changelog](../CHANGELOG.md) heading
+   `<version> <label> (<build>) — <date>` linked to the tag's GitHub Release.
+   Older bullets under "Unreleased" come first, followed by [pending notes](changes/)
+   in filename order. The commit `Bump to <version> <label> (<build>)` removes the
+   collected files and keeps the directory's README. It is pushed after `make check`.
+   Preparation refuses dirty tracked files, a branch behind `origin/main`, untracked
+   notes, malformed or duplicate entries, or a release with no entries from either source.
 2. **Build from the bump commit.** Build, sign and notarize it with the private tooling. If
    something else merges first, still build the bump's commit, never a later one.
 3. **Publish the update feed.** Publish to the staging feed, check it, then promote it to
@@ -41,3 +44,8 @@ Only the maintainer cuts a release. What a version, a build number and a beta la
 - An installed copy of the previous build updates through Sparkle from the production feed, and
   its data stays.
 - The changelog heading links to the tag.
+
+## Testing release preparation
+
+After changing release preparation, run `python3 -B scripts/test_release_notes.py`.
+It exercises the release command in temporary repositories with local remotes.

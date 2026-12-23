@@ -83,6 +83,8 @@ agreement.
 - Code comments cite IDs like `STEP_165`, `REV-96` or `D-58`, and Baseline or UI Spec sections. They
   point to private records; [docs/REFERENCES.md](docs/REFERENCES.md) explains them. Do not invent new
   IDs; explain the reason in the comment instead.
+- For a visible app change add a new file following [the release note example](docs/changes/README.md).
+  Keep the root changelog for releases. Skip internal and CLI-only changes.
 - Keep changes small and in the style of the surrounding code.
 
 ## Checks during development and before delivery

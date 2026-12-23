@@ -16,7 +16,7 @@ The safety rules in [AGENTS.md](AGENTS.md) bind every change.
 1. Fork the repository and clone your fork.
 2. For a code change, `brew install xcodegen` and run `make test` once, so you know your Mac can
    build and test Kvotar. The prerequisites are in [README.md](README.md#build-from-source). A
-   docs-only change needs nothing but git.
+   docs-only change needs Git, Make and Python 3 for the checks.
 3. The rules every change follows are in [AGENTS.md](AGENTS.md). Coding agents read it on their
    own.
 4. Open the pull request with the template. The `checks` run must be green.
@@ -39,8 +39,9 @@ The pull request follows [.github/pull_request_template.md](.github/pull_request
 The spec page changes in the same pull request as the code. A mismatch you find between a spec page
 and the code goes into that page's *Known gaps* table, with a proposed fix.
 
-A change that users can see also adds one line to [CHANGELOG.md](CHANGELOG.md) under "Unreleased",
-in the file itself. Any other change adds no changelog line.
+For each change people will see in the app, add one new file in [docs/changes](docs/changes/).
+Write one bullet with contributor credit, following the example there. Leave the root changelog
+for release preparation. Internal and CLI-only changes need no entry.
 
 The maintainer reviews every pull request, usually within a few days. If review asks for changes
 you cannot make, say so: the pull request is then finished for you with your authorship kept, or

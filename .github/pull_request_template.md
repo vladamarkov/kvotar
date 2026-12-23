@@ -14,4 +14,4 @@ Does a revert restore the old behaviour cleanly, and what would a user notice? O
 
 Closes #   <!-- only when the change needed an agreed issue -->
 
-<!-- Users can see this change? Add one line to CHANGELOG.md under "Unreleased". -->
+<!-- Visible app change? Add a new note with credit following docs/changes/README.md. -->
