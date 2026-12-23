@@ -416,8 +416,6 @@ public struct LimitWeeks: Sendable, Equatable {
         /// Codex: the account's weekly window this reset cut short, with what decides whether it
         /// was pressure. Nil on Claude and for any other limit.
         public var windowEnd: WindowEnd? = nil
-        /// The previous answer key for this very end, reconstructed only in memory.
-        var formerEnd: FormerEnd?
 
         /// The time that places it in a week: on Codex the last reading of the window it ended,
         /// since the first reading after belongs to the next window; elsewhere the reset itself.
@@ -436,6 +434,8 @@ public struct LimitWeeks: Sendable, Equatable {
         public let percent: Double
         public let answer: PlanCheckState.ResetAnswer.Value?
         public let pressure: Bool
+        /// The previous answer key for this very end, reconstructed only in memory.
+        var formerEnd: FormerEnd?
     }
 
     /// Every limit read on the counted plan: falls, coverage and the other limits' room.
@@ -444,7 +444,6 @@ public struct LimitWeeks: Sendable, Equatable {
     /// their own open change. Equal to the entry in `limits` where nothing restarted.
     public let counting: [Limit]
     public let earlyResets: [EarlyReset]
-    var olderResets: [EarlyReset] = []
     /// The account's weeks: Claude's provider weeks of the weekly limit, else 7-day stretches back
     /// from the time of asking. Newest first.
     public let accountWeeks: [Week]
@@ -507,10 +506,17 @@ public struct LimitWeeks: Sendable, Equatable {
     static func read(runs: [ReadingRun], record: PlanOnRecord, table: PlanTable?,
                      tool: Tool, asOf: Date, windows: [WindowSource] = [],
                      answers: [PlanCheckState.ResetAnswer] = [], olderWeekly: [Int] = [],
-                     givenWeeks: [Week]?, readings prepared: Readings? = nil,
-                     older: PlanCheckMemo.Older? = nil) -> LimitWeeks {
+                     givenWeeks: [Week]?) -> LimitWeeks {
         let now = Int(asOf.timeIntervalSince1970)
-        let readings = prepared ?? Readings(runs: runs, record: record, tool: tool, now: now, sources: windows)
+        let readings = Readings(runs: runs, record: record, tool: tool, now: now, sources: windows)
+        return evaluate(readings, runs: runs, record: record, table: table, tool: tool, now: now,
+                        answers: answers, olderWeekly: olderWeekly, older: nil, givenWeeks: givenWeeks).weeks
+    }
+
+    static func evaluate(_ readings: Readings, runs: [ReadingRun], record: PlanOnRecord, table: PlanTable?,
+                         tool: Tool, now: Int, answers: [PlanCheckState.ResetAnswer], olderWeekly: [Int],
+                         older: PlanCheckMemo.Older?, givenWeeks: [Week]? = nil)
+        -> (weeks: LimitWeeks, olderResets: [EarlyReset]) {
         let order = readings.order
         let pointsOf = readings.points
         let series = Dictionary(uniqueKeysWithValues: order.map {
@@ -523,7 +529,7 @@ public struct LimitWeeks: Sendable, Equatable {
         // made-up rolling one. Only an account with a monthly limit and no weekly one (Go) keeps
         // 7-day stretches back from the time of asking, for the monthly limit's coverage alone:
         // nothing there is a weekly window.
-        let monthlyOnly = weeklySeries == nil && windows.isEmpty && order.contains(where: \.isMonthly)
+        let monthlyOnly = weeklySeries == nil && !readings.hasSources && order.contains(where: \.isMonthly)
         var accountWeeks = givenWeeks ?? (tool == .codex && !monthlyOnly
             ? readings.windows
             : grid(series: weeklySeries, tool: tool, now: now))
@@ -587,8 +593,8 @@ public struct LimitWeeks: Sendable, Equatable {
             if own.count == limit.points.count { return limit }
             return own.isEmpty ? nil : build(limit.id, Series(id: limit.id, points: own))
         }
-        return LimitWeeks(limits: limits, counting: counting, earlyResets: early, olderResets: past,
-                          accountWeeks: accountWeeks, noWeeklyBefore: noWeeklyBefore)
+        return (LimitWeeks(limits: limits, counting: counting, earlyResets: early,
+                           accountWeeks: accountWeeks, noWeeklyBefore: noWeeklyBefore), past)
     }
 
     /// Claude's provider weeks for a weekly limit: its last known reset, moved on by 7 days past
@@ -741,19 +747,19 @@ public struct LimitWeeks: Sendable, Equatable {
             // proves use, never pressure on its own.
             let pressure = answer == .denied ? false
                 : answer == .confirmed || top.percent >= PlanCheckRules.tightPercent
-            let end = WindowEnd(limit: top.limit, percent: top.percent, answer: answer, pressure: pressure)
+            let end = WindowEnd(limit: top.limit, percent: top.percent, answer: answer, pressure: pressure,
+                                formerEnd: former)
             if let fall {
                 var event = out[fall]
                 event.at = at
                 event.windowEnd = end
-                event.formerEnd = former
                 event.rescue = pressure ? .proven : nil
                 out[fall] = event
             } else {
                 out.append(EarlyReset(
                     limit: id, fellWith: [id], before: last.at, at: at, oldDeadline: scheduled,
                     usedAt: percent, afterLow: 0, afterHigh: 0, refillProven: false, afterProven: 0,
-                    savedReset: use, rescue: pressure ? .proven : nil, crossing: nil, windowEnd: end, formerEnd: former))
+                    savedReset: use, rescue: pressure ? .proven : nil, crossing: nil, windowEnd: end))
             }
         }
         // A weekly fall in a window no longer read leaves with it: it is asked nowhere, also not

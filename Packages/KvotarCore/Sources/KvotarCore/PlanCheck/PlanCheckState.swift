@@ -135,7 +135,7 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
         /// was seen can change with a later poll, the window it ended cannot.
         func isFor(_ reset: LimitWeeks.EarlyReset) -> Bool {
             limit == reset.limit.key && ((before == reset.before && (resetAt == reset.at || reset.windowEnd != nil))
-                || (!ended && matches(reset.formerEnd)))
+                || (!ended && matches(reset.windowEnd?.formerEnd)))
         }
 
         private func matches(_ former: LimitWeeks.FormerEnd?) -> Bool {
@@ -214,7 +214,7 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
     /// The answer that holds for this limit of this reset.
     public func answer(for reset: LimitWeeks.EarlyReset) -> ResetAnswer.Value? {
         ResetAnswer.value(in: resetAnswers ?? [], limit: reset.limit.key, before: reset.before,
-                          at: reset.at, window: reset.windowEnd != nil, former: reset.formerEnd)
+                          at: reset.at, window: reset.windowEnd != nil, former: reset.windowEnd?.formerEnd)
     }
 
     /// Ends each answer whose event has left the weeks read.

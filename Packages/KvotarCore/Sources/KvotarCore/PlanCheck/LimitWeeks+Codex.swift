@@ -7,7 +7,9 @@ extension LimitWeeks {
         var order: [PlanCheckLimit] = []
         var points: [PlanCheckLimit: [Point]] = [:]
         var older: EarlyLook.Older?
+        let hasSources: Bool
         var windows: [Week] = []
+        var olderOpenings = Set<EarlyLook.Older.Reading>()
         var weeklyFigures: [Point]?
         var legacy: [Week: FormerEnd] = [:]
         /// A withdrawal can be the first counted run, exactly on the old end. Keep the
@@ -17,6 +19,7 @@ extension LimitWeeks {
         init(runs: [ReadingRun], record: PlanOnRecord, tool: Tool, now: Int,
              sources: [WindowSource], older: EarlyLook.Older? = nil) {
             self.older = older
+            hasSources = !sources.isEmpty
             var weekly: [Point] = []
             if tool == .codex, let first = record.firstOwnReading, let older {
                 for (i, r) in older.readings.enumerated()
@@ -90,6 +93,10 @@ extension LimitWeeks {
                       week.start == spans[i].start, week.scheduledEnd == spans[i].scheduledEnd,
                       !week.holds(all[j].at) else { continue }
                 let old = all[j]
+                // The ordinary renewal rule already handles disjoint deadlines.
+                if let deadline = old.reset, reset - PlanCheckRules.weekSeconds >= deadline - StopReader.tolerance {
+                    continue
+                }
                 let near = week.start >= old.at - StopReader.tolerance
                 if let deadline = old.reset, reset > deadline, owner[j] != nil {
                     // A real fall already separates periods, even with an earlier start.
@@ -110,7 +117,7 @@ extension LimitWeeks {
                 if raw.run < 0 {
                     let i = -1 - raw.run
                     if omitted.contains(k) { removed.insert(i) }
-                    if openings.contains(k) { older?.readings[i].opensWindow = true }
+                    if openings.contains(k), let reading = older?.readings[i] { olderOpenings.insert(reading) }
                 } else if record.counts(runs[raw.run].firstAt) {
                     if omitted.contains(k) {
                         withdrawnRuns.insert(raw.at)

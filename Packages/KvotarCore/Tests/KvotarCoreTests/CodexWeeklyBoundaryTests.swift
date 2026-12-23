@@ -295,7 +295,11 @@ final class CodexWeeklyBoundaryTests: PlanCheckTestCase {
         XCTAssertEqual(old.windowEnd?.limit.model, "m")
         XCTAssertEqual(old.windowEnd?.percent, 93)
         XCTAssertEqual(old.windowEnd?.pressure, true)
-        XCTAssertEqual(imported.resets.map(\.reset.windowEnd), local.resets.map(\.reset.windowEnd))
+        let localEnd = try XCTUnwrap(local.resets.first?.reset.windowEnd)
+        XCTAssertEqual(old.windowEnd?.limit, localEnd.limit)
+        XCTAssertEqual(old.windowEnd?.percent, localEnd.percent)
+        XCTAssertEqual(old.windowEnd?.pressure, localEnd.pressure)
+        XCTAssertEqual(old.windowEnd?.answer, localEnd.answer)
         XCTAssertEqual(imported.resets.map(\.reset.before), local.resets.map(\.reset.before))
         XCTAssertEqual(imported.weeklyHistory.completed.map(\.rescued), local.weeklyHistory.completed.map(\.rescued))
     }

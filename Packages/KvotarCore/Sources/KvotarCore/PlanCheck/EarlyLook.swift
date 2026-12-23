@@ -38,7 +38,7 @@ public enum EarlyLook {
             return (limits, lists)
         }
 
-        public struct Reading: Sendable, Equatable {
+        public struct Reading: Sendable, Hashable {
             /// Unix seconds; for an hourly maximum, the hour's start.
             public let at: Int
             public let percent: Double
@@ -53,8 +53,6 @@ public enum EarlyLook {
             /// An hour's highest reading, not a reading: it proves a dated high or a hit, never a
             /// time, access, coverage or low use.
             public let hourly: Bool
-            /// Only on the copy classified for Plan Check. Both older cache keys include it.
-            var opensWindow = false
 
             public init(at: Int, percent: Double, reset: Int?, source: Source, noAccount: Bool = false,
                         limit: PlanCheckLimit = .accountWeekly, hourly: Bool = false) {
@@ -158,6 +156,13 @@ public enum EarlyLook {
         public init(tool: Tool, id: PlanCheckLimit, points newPoints: [LimitWeeks.Point], older: Older,
                     planNow: String?, firstRun: Int, cut: Int, table: PlanTable?, current: String? = nil,
                     provenRefills: [Int] = []) {
+            self.init(tool: tool, id: id, points: newPoints, older: older, planNow: planNow, firstRun: firstRun,
+                      cut: cut, table: table, current: current, provenRefills: provenRefills, openings: [])
+        }
+
+        init(tool: Tool, id: PlanCheckLimit, points newPoints: [LimitWeeks.Point], older: Older,
+             planNow: String?, firstRun: Int, cut: Int, table: PlanTable?, current: String?,
+             provenRefills: [Int], openings: Set<Older.Reading>) {
             // Before the first run, and never one read after its own window's known reset.
             var kept: [Older.Reading] = []
             kept.reserveCapacity(older.readings.count)
@@ -185,7 +190,7 @@ public enum EarlyLook {
                 let r = readings[i]
                 entries.append(Entry(point: .init(at: r.at, percent: r.percent, reset: r.reset,
                                                   spent: r.percent >= PlanCheckRules.fullPercent, run: -1 - i,
-                                                  opensWindow: r.opensWindow),
+                                                  opensWindow: openings.contains(r)),
                                      claim: claims[i], older: r))
             }
             for p in newPoints { entries.append(Entry(point: p, claim: p.at >= cut ? .counted : .otherTier, older: nil)) }
