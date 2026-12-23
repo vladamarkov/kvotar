@@ -6,6 +6,9 @@ the line of their change.
 ## Unreleased
 
 - Plan Check now counts the first reading of a new Codex week and keeps the last usable reading when a week disappears early.
+
+## [0.3.0 beta.19 (28)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.19) — 2026-12-23
+
 - Plan Check no longer suggests a larger plan under a Keep heading: the tab offers Compare plans
   instead, and says why keeping your plan wins when a limit ran out once or a few times and you got
   through. Where a smaller plan can't be checked, the reason is one of the tab's lines.
