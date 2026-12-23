@@ -786,6 +786,8 @@ public struct LimitWeeks: Sendable, Equatable {
             var start: Int?; var earliest: Int; var scheduled: Int; var end: Int?; var observed: Int?
             var width: Int; var lastSeen: Int?; let recorded: Bool
             var points: [Int] = []
+            // Keep the whole group for containment. Its earliest end alone decides display.
+            var reports: [WindowSource] = []
         }
         var found = sources.filter(\.recorded).map {
             Found(start: $0.start, earliest: min($0.earliest ?? $0.scheduledEnd, $0.scheduledEnd),
@@ -803,16 +805,23 @@ public struct LimitWeeks: Sendable, Equatable {
             found[i].earliest = min(found[i].earliest, reset)
             found[i].scheduled = max(found[i].scheduled, reset)
         }
-        for source in sources.filter({ !$0.recorded }).sorted(by: { $0.scheduledEnd < $1.scheduledEnd }) {
-            if let i = joining(source.scheduledEnd) {
+        let reports = sources.filter { !$0.recorded }.sorted {
+            ($0.scheduledEnd, $0.start ?? Int.max) < ($1.scheduledEnd, $1.start ?? Int.max)
+        }
+        for source in reports {
+            let i: Int
+            if let joined = joining(source.scheduledEnd) {
+                i = joined
                 widen(i, source.scheduledEnd)
                 found[i].start = found[i].start ?? source.start
                 if let end = source.end { found[i].end = min(found[i].end ?? end, end) }
             } else {
+                i = found.count
                 found.append(Found(start: source.start, earliest: source.scheduledEnd,
                                    scheduled: source.scheduledEnd, end: source.end, observed: nil,
                                    width: source.width ?? width, lastSeen: nil, recorded: false))
             }
+            found[i].reports.append(source)
         }
         // The latest dated reading of each window found.
         var latestIn: [Int: Int] = [:]
@@ -860,6 +869,31 @@ public struct LimitWeeks: Sendable, Equatable {
             }
             return (start, end, f, false)
         }.sorted { $0.start < $1.start }
+        // A saved report cannot add an allowance wholly inside one we saw continue. Decide
+        // before clipping: a neighbour must never make a partial overlap look contained.
+        if !reports.isEmpty {
+            let records = windows.filter { $0.found.recorded }
+            windows.removeAll { window in
+                let group = window.found.reports
+                guard !window.found.recorded, window.found.points.isEmpty,
+                      group.allSatisfy({ $0.start != nil }),
+                      let start = group.compactMap(\.start).min(),
+                      let end = group.map({ min($0.end ?? $0.scheduledEnd, $0.scheduledEnd) }).max(),
+                      start < end else { return false }
+                return records.contains { record in
+                    guard record.start <= start, end <= record.end else { return false }
+                    // The Mac could have slept through a replacement. Only this record's own
+                    // dated readings prove continuity. Without an observed end, require one
+                    // at or beyond the report's end, even when the last few hours were watched.
+                    return record.found.points.contains { index in
+                        let at = points[index].at
+                        guard at < record.end, at <= now else { return false }
+                        return at >= end || (record.observed && at > start + StopReader.tolerance
+                            && end - at <= PlanCheckRules.watchedResetSeconds)
+                    }
+                }
+            }
+        }
         // A window ends where the next one starts, at the latest; an observed end stays where the
         // popover has it.
         for i in windows.indices.dropLast() where !windows[i].observed && windows[i + 1].start < windows[i].end {
