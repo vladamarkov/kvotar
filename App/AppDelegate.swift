@@ -1299,9 +1299,10 @@ extension AppDelegate {
         #endif
     }
 
-    /// Opens the Plan check on `tool`, closing the active quota surface first. Every way in (the
-    /// popover row's button, in the popover or the Kvotar window) comes through here, so the
-    /// surface it came from is read here, before it closes: the window opens against it.
+    /// Opens the Plan check on `tool`, closing the active quota surface first. The popover row's
+    /// button, in the popover or the Kvotar window, comes through here, so the surface it came from
+    /// is read here, before it closes: the window opens against it. History's Plan Check link has
+    /// its own path (`historyWindow.onOpenPlanCheck`), which closes no quota surface.
     func openPlanCheck(tool: Tool?) {
         let anchor = menuBarController?.popoverAnchor ?? quotaWindow?.windowAnchor
         surfacePresenter?.closeActiveSurface()
