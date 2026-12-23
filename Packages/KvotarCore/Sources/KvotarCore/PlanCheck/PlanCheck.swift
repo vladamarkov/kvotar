@@ -489,7 +489,8 @@ public enum PlanCheck {
         let olderWeekly = input.account.isUnidentified ? []
             : (input.older?.readings ?? []).filter { $0.percent.isFinite }.map(\.at)
         let readings = LimitWeeks.Readings(runs: runs, record: record, tool: input.tool, now: now,
-                                          sources: windows, older: input.account.isUnidentified ? nil : input.older)
+                                          sources: windows, older: input.account.isUnidentified ? nil : input.older,
+                                          table: input.table)
         PlanCheckHistory.prepareOlder(readings, plan: record, tool: input.tool, now: now,
                                       table: input.table, memo: memo, reusing: previous)
         let (weeks, olderResets) = LimitWeeks.evaluate(

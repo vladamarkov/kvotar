@@ -17,10 +17,11 @@ extension LimitWeeks {
         var earlierSightings: [Int] = []
 
         init(runs: [ReadingRun], record: PlanOnRecord, tool: Tool, now: Int,
-             sources: [WindowSource], older: EarlyLook.Older? = nil) {
+             sources: [WindowSource], older: EarlyLook.Older? = nil, table: PlanTable? = nil) {
             self.older = older
             hasSources = !sources.isEmpty
             var weekly: [Point] = []
+            var excluded = Set<Int>()
             if tool == .codex, let first = record.firstOwnReading, let older {
                 for (i, r) in older.readings.enumerated()
                 where r.limit == .accountWeekly && r.at < first && r.at <= now && !r.hourly
@@ -29,6 +30,13 @@ extension LimitWeeks {
                                         spent: r.percent >= PlanCheckRules.fullPercent, run: -1 - i))
                 }
                 weekly = weekly.inOrder { ($0.at, $0.percent ?? 0) < ($1.at, $1.percent ?? 0) }
+                if !weekly.isEmpty {
+                    let claims = EarlyLook.claims(weekly.map { older.readings[-1 - $0.run] }, words: older.words,
+                                                  planNow: EarlyLook.planNow(older, record: record),
+                                                  cut: record.settled.map(\.since).max() ?? Int.min,
+                                                  tool: tool, table: table, current: record.row?.id)
+                    for i in weekly.indices where !claims[i].counts { excluded.insert(weekly[i].run) }
+                }
             }
             for (index, run) in runs.enumerated() where run.firstAt <= now {
                 let counts = record.counts(run.firstAt)
@@ -39,6 +47,7 @@ extension LimitWeeks {
                     guard here.insert(id).inserted else { continue }
                     let accountWeek = tool == .codex && id == .accountWeekly
                     guard counts || accountWeek else { continue }
+                    if !counts { excluded.insert(index) }
                     if counts && points[id] == nil { order.append(id) }
                     func add(_ p: Point) {
                         if counts { points[id, default: []].append(p) }
@@ -53,11 +62,11 @@ extension LimitWeeks {
                 }
             }
             guard tool == .codex else { return }
-            resolve(weekly, sources: sources, runs: runs, record: record, now: now)
+            resolve(weekly, sources: sources, runs: runs, excluded: excluded, now: now)
         }
 
         private mutating func resolve(_ all: [Point], sources: [WindowSource], runs: [ReadingRun],
-                                      record: PlanOnRecord, now: Int) {
+                                      excluded: Set<Int>, now: Int) {
             let id = PlanCheckLimit.accountWeekly
             let horizon = now - PlanCheckRules.lookBackDays * 86_400
             let (omitted, replacements) = withdrawals(all, limit: id)
@@ -74,6 +83,8 @@ extension LimitWeeks {
                 for k in span.points { owner[k] = i }
             }
             var previous: Int?
+            var previousCounted: Int?
+            var pending = Set<Int>()
             var openings = replacements
             // Judge withdrawals in time order. Keep the runs in their original order for
             // steps and coverage, including when the clock went backwards.
@@ -81,29 +92,44 @@ extension LimitWeeks {
             for k in chronological where all[k].isUsable {
                 if omitted.contains(k) {
                     if let j = previous, all[j].run >= 0, all[j].reset != nil,
-                       !record.counts(runs[all[j].run].firstAt), earlierSightings.last != all[j].at {
+                       excluded.contains(all[j].run), earlierSightings.last != all[j].at {
                         earlierSightings.append(all[j].at)
                     }
                     continue
                 }
-                defer { previous = k }
                 let p = all[k]
-                guard let j = previous, let i = owner[k], owner[j] != i,
-                      let reset = p.reset, let week = weeks.first(where: { $0.holds(p.at) }),
-                      week.start == spans[i].start, week.scheduledEnd == spans[i].scheduledEnd,
-                      !week.holds(all[j].at) else { continue }
-                let old = all[j]
-                // The ordinary renewal rule already handles disjoint deadlines.
-                if let deadline = old.reset, reset - PlanCheckRules.weekSeconds >= deadline - StopReader.tolerance {
-                    continue
+                let counts = !excluded.contains(p.run)
+                defer {
+                    previous = k
+                    if counts { previousCounted = k }
                 }
-                let near = week.start >= old.at - StopReader.tolerance
-                if let deadline = old.reset, reset > deadline, owner[j] != nil {
-                    // A real fall already separates periods, even with an earlier start.
-                    // Mark its ownership too so it cannot raise the old upper bound.
-                    if near || Series.step(id: id, from: old, to: p) == .reset { openings.insert(k) }
-                } else if old.reset == nil, old.percent == 0, near {
+                guard let i = owner[k], let reset = p.reset,
+                      let week = weeks.first(where: { $0.holds(p.at) }),
+                      week.start == spans[i].start, week.scheduledEnd == spans[i].scheduledEnd else { continue }
+
+                // Ordinary renewals already split. For overlapping deadlines the new window
+                // must move forward and leave the preceding figure outside it.
+                func overlaps(_ j: Int) -> Bool {
+                    guard let deadline = all[j].reset, owner[j] != nil, owner[j] != i,
+                          !week.holds(all[j].at), reset > deadline else { return false }
+                    return reset - PlanCheckRules.weekSeconds < deadline - StopReader.tolerance
+                }
+                if let j = previous, week.start >= all[j].at - StopReader.tolerance,
+                   overlaps(j) || (all[j].reset == nil && all[j].percent == 0 && !week.holds(all[j].at)) {
                     openings.insert(k)
+                }
+                // Only comparable figures can prove a fall across an earlier start.
+                if counts, let j = previousCounted, overlaps(j),
+                   Series.step(id: id, from: all[j], to: p) == .reset {
+                    openings.insert(k)
+                }
+                // A disputed hour can establish the dates, never the use. Give its opening
+                // to the first comparable reading owned by that same window.
+                if counts {
+                    if pending.remove(i) != nil { openings.insert(k) }
+                } else if openings.contains(k) {
+                    // Older sightings keep their place on the timeline as dated context.
+                    pending.insert(i)
                 }
             }
             if omitted.isEmpty && openings.isEmpty {
@@ -118,7 +144,7 @@ extension LimitWeeks {
                     let i = -1 - raw.run
                     if omitted.contains(k) { removed.insert(i) }
                     if openings.contains(k), let reading = older?.readings[i] { olderOpenings.insert(reading) }
-                } else if record.counts(runs[raw.run].firstAt) {
+                } else if !excluded.contains(raw.run) {
                     if omitted.contains(k) {
                         withdrawnRuns.insert(raw.at)
                     } else {
