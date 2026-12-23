@@ -336,6 +336,25 @@ final class CodexWeeklyBoundaryTests: PlanCheckTestCase {
         }
     }
 
+    func testOnlyAComparableFallSeparatesAnAmbiguousStart() async throws {
+        let start = last + hour, due = last - 300 + week
+        for (disputed, counted) in [(35.0, 46.0), (46.0, 35.0)] {
+            let account = AccountKey(rawValue: "codex:synthetic-fall-\(counted)")
+            let samples = [(day, 46.0, week, "plus"), (last, 46, week, "plus"),
+                           (start, disputed, due, "plus"), (start + 300, disputed, due, "prolite"),
+                           (start + hour, counted, due, "plus"), (start + day, counted, due, "plus")]
+            for (at, value, reset, plan) in samples {
+                try await write(codex(five: L(5, at + 5 * hour), weekly: L(value, reset),
+                                      plan: plan, account: account, at: at), at: at)
+            }
+            let result = try await reopen().read(tool: .codex, account: account, asOf: date(due + day),
+                                                 calendar: MonthlyRecord.utc)
+            XCTAssertTrue(result.plan.isDisputed(time(start)))
+            XCTAssertEqual(result.weeklyHistory.completed.first?.atLeast, counted == 35 ? 35 : 0)
+            XCTAssertEqual(result.evidence.weeks.limit(.accountWeekly)?.weeks.last?.highSum, 46)
+        }
+    }
+
     func testExcludedPlanDatesTheWithdrawalButCannotSupplyAPercentage() async throws {
         try await sample(zero, 0, nil)
         try await sample(next, 52, next + week)
