@@ -17,8 +17,11 @@ on:
 permissions:
   contents: read
 
+# A first attempt shares a group with its pull request or branch, so a newer push cancels it.
+# A rerun has a group of its own (its run id): it then cannot cancel the run of a newer commit,
+# which matters because rerun-dropped-checks.yml reruns without anyone watching.
 concurrency:
-  group: checks-${{ github.event.pull_request.number || github.ref }}
+  group: checks-${{ github.run_attempt > 1 && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
