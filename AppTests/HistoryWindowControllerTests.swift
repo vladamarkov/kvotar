@@ -397,7 +397,35 @@ final class HistoryWindowControllerTests: XCTestCase {
         let laidOut = window.contentLayoutRect
         XCTAssertLessThanOrEqual(laidOut.width, tiny.width)
         XCTAssertLessThanOrEqual(laidOut.height, tiny.height)
+        XCTAssertEqual(try XCTUnwrap(window.delegate?.windowWillResize?(window, to: NSSize(width: 300, height: 200))),
+                       tiny.size, "a drag below the minimum stops at the display, not past it")
         await landAll()
+        shut(controller)
+
+        // A short display: the height is cut to it; a drag of a side edge changes the width alone.
+        let short = CGRect(x: 0, y: 0, width: 1024, height: 380)
+        displays = [short]
+        mainDisplay = short
+        controller.show(from: item(atX: 400, on: short))
+        XCTAssertEqual(window.frame.height, short.height)
+        let sideways = try XCTUnwrap(window.delegate?.windowWillResize?(window, to: NSSize(width: 800, height: 380)))
+        XCTAssertEqual(sideways, NSSize(width: 800, height: 380), "the height stays inside the display")
+        XCTAssertLessThanOrEqual(window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).height,
+                                 short.height, "the window's own minimum agrees")
+        XCTAssertEqual(try XCTUnwrap(window.delegate?.windowWillResize?(window, to: NSSize(width: 300, height: 380))).width,
+                       frameSize(content: CGSize(width: 560, height: 420)).width, "the width still stops at the minimum")
+        shut(controller)
+
+        // A narrow display: the width is cut to it; a drag of the bottom edge changes the height alone.
+        let narrow = CGRect(x: 0, y: 0, width: 500, height: 900)
+        displays = [narrow]
+        mainDisplay = narrow
+        controller.show(from: item(atX: 200, on: narrow))
+        XCTAssertEqual(window.frame.width, narrow.width)
+        let downwards = try XCTUnwrap(window.delegate?.windowWillResize?(window, to: NSSize(width: 500, height: 700)))
+        XCTAssertEqual(downwards, NSSize(width: 500, height: 700), "the width stays inside the display")
+        XCTAssertLessThanOrEqual(window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).width,
+                                 narrow.width, "the window's own minimum agrees")
         shut(controller)
 
         displays = [laptop]
@@ -409,6 +437,7 @@ final class HistoryWindowControllerTests: XCTestCase {
         XCTAssertTrue(laptop.contains(window.frame))
         let dragged = try XCTUnwrap(window.delegate?.windowWillResize?(window, to: NSSize(width: 300, height: 200)))
         XCTAssertEqual(dragged, frameSize(content: CGSize(width: 560, height: 420)), "a resize stops at the minimum")
+        XCTAssertEqual(window.contentMinSize, NSSize(width: 560, height: 420), "the ordinary minimum is back")
         await landAll()
         shut(controller)
     }
