@@ -9,7 +9,7 @@ FOLDER = Path("docs/changes")
 
 def require(condition, message):
     if not condition:
-        sys.exit(f"release notes: {message}")
+        sys.exit(f"prepare_release: {message}")
 
 
 def collect(changelog, releasing=False):
@@ -20,7 +20,9 @@ def collect(changelog, releasing=False):
             f"expected one ## Unreleased heading in {changelog}")
     start = titles[0] + 1
     end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
-    legacy = "".join(lines[start:end]).strip("\n")
+    while start < end and not lines[start].strip():
+        start += 1
+    legacy = "".join(lines[start:end]).rstrip("\n")
     entries = []
     seen = {}
 
@@ -51,7 +53,7 @@ def collect(changelog, releasing=False):
         try:
             text = notes[path].decode("utf-8")
         except UnicodeDecodeError:
-            sys.exit(f"release notes: expected UTF-8 in {path}")
+            sys.exit(f"prepare_release: expected UTF-8 in {path}")
         add(text.replace("\r\n", "\n").rstrip("\n"), path)
 
     if releasing:
@@ -60,7 +62,11 @@ def collect(changelog, releasing=False):
         require(set(tracked[:-1]) == expected, "pending files differ from tracked files in docs/changes")
         require(entries, "no pending changes to release")
 
-    return "".join(lines[:start]), "\n".join(entries), "".join(lines[end:]), notes
+    # Preserve the original section verbatim when only older entries are pending.
+    body = "".join(lines[start:])
+    if notes:
+        body = "\n".join(entries) + "\n\n" + "".join(lines[end:])
+    return "".join(lines[:start]), body, notes
 
 
 if __name__ == "__main__":

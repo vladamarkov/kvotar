@@ -47,5 +47,5 @@ Only the maintainer cuts a release. What a version, a build number and a beta la
 
 ## Testing release preparation
 
-After changing release preparation, run `python3 -B scripts/test_release_notes.py`.
-It exercises the release command in temporary repositories with local remotes.
+Run `swift test --package-path Packages/KvotarCore --filter PrepareReleaseScriptTests`
+to exercise release preparation in temporary repositories with local remotes.

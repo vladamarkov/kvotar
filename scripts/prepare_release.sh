@@ -66,9 +66,9 @@ text = replace(text, spec, f"The `{label}` in a release's name", f"The `{new_lab
 text = replace(text, spec, f'`{version} {label} ({build})`', f'`{version} {new_label} ({new_build})`')
 out[spec] = text
 
-prefix, entries, history, notes = collect(changelog, releasing=True)
+prefix, body, notes = collect(changelog, releasing=True)
 heading = f'## [{version} {new_label} ({new_build})]({link}) — {today}'
-out[changelog] = f"{prefix}\n{heading}\n\n{entries}\n\n{history}"
+out[changelog] = f"{prefix}{heading}\n\n{body}"
 
 # Check the actual release tree. Restore the source files if the check fails.
 originals = {Path(path): Path(path).read_bytes() for path in out}
@@ -78,7 +78,7 @@ try:
     for path in notes:
         path.unlink()
     if subprocess.call(["make", "check"]):
-        sys.exit("prepare_release: make check failed, the bump was not written")
+        sys.exit("prepare_release: make check failed; the bump was not written")
 except BaseException:
     for path, data in {**originals, **notes}.items():
         path.write_bytes(data)
