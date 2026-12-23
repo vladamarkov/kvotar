@@ -361,6 +361,30 @@ final class PlanCheckCodexWindowCopyTests: XCTestCase {
         }
     }
 
+    /// Item 58 (R8): in Compare plans the same fixture's windows stay distinguishable: every row
+    /// of a limit has its own label, two that end on one day by their ranges with times, and the
+    /// spoken row says the same words.
+    func testCompareRowsEndingOnOneDayStayDistinct() throws {
+        for gap in [16 * h, 8 * h] {
+            let (_, panel) = try run(asOf: 47 * d) { r in
+                window(r, from: 25 * d, due: 32 * d, end: nil, to: 32 * d - 2 * h, weekly: 20, model: 20)
+                window(r, from: 32 * d, due: 39 * d, end: 36 * d, weekly: 94, model: 20)
+                window(r, from: 36 * d, due: 43 * d, end: 41 * d, weekly: 40, model: 97)
+                window(r, from: 41 * d, due: 48 * d, end: 41 * d + gap, weekly: 40, model: 97)
+                window(r, from: 41 * d + gap, due: 48 * d + gap, end: nil, to: 47 * d, weekly: 20, model: 20)
+            }
+            let sheet = PlanCheckDisplay.compareSheet(panel.plans, target: nil, range: .eight)
+            for limit in sheet.limits {
+                let labels = limit.rows.map(\.label)
+                XCTAssertEqual(Set(labels).count, labels.count, "\(gap / h)h \(limit.name): \(labels)")
+                for row in limit.rows { XCTAssertTrue(row.spoken.hasPrefix(row.label + ":"), row.spoken) }
+            }
+            let ranged = sheet.limits.flatMap(\.rows).map(\.label).filter { !$0.hasPrefix("Week to ") }
+            XCTAssertEqual(sheet.rangeLabels, !ranged.isEmpty)
+            if gap == 8 * h { XCTAssertFalse(ranged.isEmpty, "the windows end on one day") }
+        }
+    }
+
     /// Review c11-7, Must fix: a weekly cut at 94 %, then two m1 windows cut at 97 %, the
     /// second replacing the first at once with a fresh seven-day deadline, 16 hours later (the
     /// review's input: the weeks end on two days) and 8 hours later (both end on one day, so the

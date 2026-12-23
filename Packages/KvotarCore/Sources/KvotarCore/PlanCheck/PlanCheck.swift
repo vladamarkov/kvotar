@@ -284,7 +284,7 @@ public struct PlanCheckResult: Sendable, Equatable {
     public let resets: [ResetEvent]
     /// The one thing to do, from one table read from the top.
     public let action: Action
-    /// `Never` or `Not now` set the action aside.
+    /// `Never` sets the action aside.
     public let hidden: Hidden?
     /// The answer that held when this was worked out.
     public let answer: WorkAnswer?
@@ -296,7 +296,7 @@ public struct PlanCheckResult: Sendable, Equatable {
     public let state: PlanCheckState
     public let lineKey: LineKey
     /// The first of: the block's proof ending, its first and last holding reset, the credit
-    /// figure turning 10 minutes old, a change settling, the first own reading + 24 hours, an answer, `Not now` or a closed
+    /// figure turning 10 minutes old, a change settling, the first own reading + 24 hours, an answer or a closed
     /// line ending, and an hour on.
     public let recheckAt: Date
     public let table: TableStamp?
@@ -405,7 +405,7 @@ public enum PlanCheck {
             unheard.answerHeard = false
             let readingsAlone = conclusion == .tightForYou ? unheard.conclusion() : nil
             let lineKey = PlanCheckResult.LineKey(stopRunID: facts.stops.last?.runIDs.first)
-            state = state.endingSetAsides(asOf: now, conclusion: conclusion.key, lineKey: lineKey)
+            state = state.endingLineClosed(asOf: now, lineKey: lineKey)
             let payer = PlanCheckResult.Payer(value: held.payerTold ?? record.payer,
                                               told: held.payerTold != nil)
             let evidence = facts.evidence(for: conclusion)
@@ -423,7 +423,7 @@ public enum PlanCheck {
                 resets: (weeks.earlyResets + history.olderResets).filter { $0.at >= shownFrom }
                     .sorted { ($0.at, $0.limit) < ($1.at, $1.limit) }
                     .map { .init(reset: $0, answer: state.answer(for: $0)) },
-                action: actions.action(), hidden: actions.hidden(notNow: state.heldNotNow != nil),
+                action: actions.action(), hidden: actions.hidden(),
                 answer: held.answer, readingsAlone: readingsAlone,
                 state: state, lineKey: lineKey,
                 recheckAt: facts.recheckAt(state: state),

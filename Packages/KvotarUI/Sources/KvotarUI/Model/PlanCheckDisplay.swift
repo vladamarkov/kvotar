@@ -52,11 +52,6 @@ public enum PlanCheckDisplay {
     }
     public static let couldNotSave = "Couldn’t save that. Nothing changed."
     public static let savedNotRead = "Saved, but this page couldn’t update."
-    /// The dismissal (ruling 33 e): a quiet link on the `What to do` title line, under a
-    /// `Consider …` heading only.
-    public static let hideSuggestion = "Hide this suggestion"
-    public static let setAside = "Suggestion hidden."
-    public static let undo = "Undo"
     public static let writeToAdmin = "Write to your admin"
     public static let comparePlans = "Compare plans"
     public static let whyTitle = "How Kvotar decided this"
@@ -97,7 +92,6 @@ public enum PlanCheckDisplay {
 
     /// The window's hover cards (ruling 26 f), drawn in the popover's card.
     public enum Cards {
-        public static let hideSuggestion = "Hides this suggestion for 30 days, or until Kvotar’s conclusion changes."
         public static let comparePlans =
             "See how your recent weeks would fit other plans or a share of today’s allowance, with prices where Kvotar knows them."
         public static let writeToAdmin =
@@ -185,12 +179,12 @@ public enum PlanCheckDisplay {
                 moved = Array(all.dropFirst(2))
             }
             let request = PlanCheckDisplay.request(self)
-            let advice = advice(request: request)
+            var advice = advice(request: request)
             // Ruling 28: one recommendation, worked out once in Core; the finding is its reason.
             let core = result.recommendation(table: context.table, identified: context.identified)
-            var rec = recommendation(core, finding: heading, said: said, suggestion: PlanCheckDisplay.suggestion(self),
+            let rec = recommendation(core, finding: heading, said: said, suggestion: PlanCheckDisplay.suggestion(self),
                                      request: request)
-            if case .setAside = advice { rec = rec.settingAside(finding: heading) }
+            if rec.isKeep { advice = keepAdvice(advice) }
             let comparison = PlanCheckDisplay.comparison(self)
             let form = PlanCheckDisplay.priceForm(self)
             let rows = ordered(limitRows())
@@ -219,7 +213,7 @@ public enum PlanCheckDisplay {
         /// block is described above it, with the warning triangle (ruling 34). Plain words, no
         /// arrow: the row's button is the way in.
         func line(_ rec: PlanCheckPanel.Recommendation) -> PlanCheckPanel.Line? {
-            guard PlanCheckLine.visible(result, now: result.asOf), !rec.setAside else { return nil }
+            guard PlanCheckLine.visible(result, now: result.asOf) else { return nil }
             if result.block != nil {
                 let spoken = PlanCheckDisplay.reviewAccessOptions
                 return .init(text: spoken, spoken: spoken, icon: .blocked)
@@ -836,12 +830,6 @@ public enum PlanCheckDisplay {
         // MARK: Advice
 
         func advice(request: PlanCheckRequest?) -> PlanCheckPanel.Advice {
-            // An active Not now, once, before the action or the payer: set aside with its Undo,
-            // whatever the answer, the payer or whether an action remains; a request stays
-            // reachable as its link.
-            if result.hidden == .notNow {
-                return .setAside(notice: setAside, undo: undo, link: request == nil ? nil : writeToAdmin)
-            }
             switch result.action {
             case .none(.smallerNotCheaperAtYourPrice?):
                 let smaller = rowName(result.plan.row?.smaller.planId) ?? "the smaller plan"
@@ -862,6 +850,19 @@ public enum PlanCheckDisplay {
                 guard let request else { return .none }
                 if result.hidden == .never { return .link(note: nil, label: writeToAdmin, opens: .request) }
                 return .shown(.init(title: request.suggestion, line: nil, button: writeToAdmin, opens: .request))
+            }
+        }
+
+        /// The advice under a `Keep …` heading (ruling 28 d as amended): no suggestion; one
+        /// prominent Compare plans, whoever owned it before; a request stays reachable as the quiet
+        /// `Write to your admin` link; the smaller plan's price note stays.
+        func keepAdvice(_ advice: PlanCheckPanel.Advice) -> PlanCheckPanel.Advice {
+            switch advice {
+            case .none, .note: return advice
+            case .shown(let s):
+                return s.opens == .request ? .link(note: nil, label: writeToAdmin, opens: .request) : .none
+            case .link(let note, _, .comparison): return note.map { .note($0) } ?? .none
+            case .link: return advice
             }
         }
 

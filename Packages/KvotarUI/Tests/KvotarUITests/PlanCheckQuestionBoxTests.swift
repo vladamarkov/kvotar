@@ -5,8 +5,8 @@ import KvotarCore
 @testable import KvotarUI
 
 /// Ruling 33: the line under the answers says how the answer held is used, the follow-up says what
-/// counts as lost work, the footnote says where answers stay; `Hide this suggestion` only under a
-/// `Consider …` heading; no `‹ Overview` link in a tab; the Overview's details start closed unless a
+/// counts as lost work, the footnote says where answers stay; the action area under each heading;
+/// no `‹ Overview` link in a tab; the Overview's details start closed unless a
 /// payer is a guess.
 @MainActor
 final class PlanCheckQuestionBoxTests: XCTestCase {
@@ -82,72 +82,117 @@ final class PlanCheckQuestionBoxTests: XCTestCase {
         }
     }
 
-    // MARK: Hide this suggestion (33 e)
+    // MARK: The action area under each heading
 
-    /// Every heading × payer says whether the link is offered: under every `Consider …` heading,
-    /// never under Keep or Keep for now, never on an expired result.
-    func testTheLinkOnlyUnderConsider() throws {
+    /// Every heading × payer × answer: under `Keep …` and `Keep … for now` no `What to do` box and
+    /// no sentence, Compare plans as the one prominent button (no suggestion owns it, so the
+    /// window draws it alone and prominent), and the quiet `Write to your admin` link exactly
+    /// where a request is eligible; under every `Consider …` heading the box with its paragraph,
+    /// and under the two asks the admin button as the primary suggestion, as before. An expired
+    /// result shows no box.
+    func testTheActionAreaByHeadingAndPayer() throws {
         let table = try PlanCheckTestTable.load()
-        /// One case's panel and rule, worked out on any core; asserted in order below.
         struct Case: Sendable {
             let label: String
-            let offered: Bool
-            let change: Bool
-            let consider: Bool
-            let offeredExpired: Bool
             let kind: String
+            let failures: [String]
         }
-        let cases = Concurrently.map(F.names + ["credits-spend", "company-paid", "compare-max", "max"]) { name -> [Case] in
+        let names = F.names + ["credits-spend", "company-paid", "compare-max", "max", "weekly-company-blocked"]
+        let cases = Concurrently.map(names) { name -> [Case] in
             var cases: [Case] = []
             for payer in [nil, PlanTable.Payer.developer, .company] {
                 for answer in [nil] + WorkAnswer.allCases.map(Optional.some) {
                     let choices = (payer.map { [PlanCheckChoice.payer($0)] } ?? []) + (answer.map { [.answer($0)] } ?? [])
                     guard let f = F.fixture(name, table: table, choices: choices) else { continue }
                     let panel = f.panel
-                    guard !panel.recommendation.setAside else { continue }
                     let rec = f.result.recommendation(table: f.context.table, identified: f.context.identified)
+                    var bad: [String] = []
+                    func check(_ ok: Bool, _ what: String) { if !ok { bad.append(what) } }
+                    check(panel.whatToDoSentences(current: false).isEmpty, "a box on an expired result")
+                    var requestOffered = false
+                    if case .request = f.result.action { requestOffered = true }
+                    if panel.request?.neutral == true { requestOffered = true }
+                    requestOffered = requestOffered && panel.request != nil
+                    if rec.heading.isChange {
+                        check(panel.recommendation.heading.hasPrefix("Consider"), "a change not under Consider")
+                        check(!panel.whatToDoSentences(current: true).isEmpty, "Consider without its paragraph")
+                        if rec.heading == .askLargerSeat || rec.heading == .askHigherLimit {
+                            if case .shown(let s) = panel.advice {
+                                check(s.opens == .request && s.button == PlanCheckDisplay.writeToAdmin,
+                                      "the ask's primary button")
+                                check(panel.compare == PlanCheckDisplay.comparePlans, "Compare beside the ask")
+                            } else {
+                                bad.append("the ask without its primary button: \(panel.advice)")
+                            }
+                        }
+                    } else {
+                        check(panel.recommendation.heading.hasPrefix("Keep"), "a Keep not headed Keep")
+                        check(panel.whatToDoSentences(current: true).isEmpty, "a What to do box under Keep")
+                        check(panel.compare == PlanCheckDisplay.comparePlans, "no Compare plans under Keep")
+                        switch panel.advice {
+                        case .none, .note:
+                            check(!requestOffered, "an eligible request without its link")
+                        case .link(let note, let label, let opens):
+                            check(opens == .request && label == PlanCheckDisplay.writeToAdmin && note == nil,
+                                  "a link other than the admin's: \(label)")
+                            check(requestOffered, "the admin link without a request")
+                        case .shown(let s):
+                            bad.append("a suggestion under Keep: \(s.button)")
+                        }
+                        // No larger plan's price, nor `What to do`'s words, under Keep.
+                        for line in panel.reasonLines(showFinding: true) {
+                            check(!line.contains(" more a month"), "a price under Keep: \(line)")
+                        }
+                    }
                     cases.append(Case(
                         label: "\(name) \(String(describing: payer)) \(String(describing: answer)): \(panel.recommendation.heading)",
-                        offered: panel.hideOffered(current: true), change: rec.heading.isChange,
-                        consider: panel.recommendation.heading.hasPrefix("Consider"),
-                        offeredExpired: panel.hideOffered(current: false),
-                        kind: "\(rec.heading) \(f.result.payer.value == .company ? "company" : "personal")"))
+                        kind: "\(rec.heading) \(f.result.payer.value == .company ? "company" : "personal")",
+                        failures: bad))
                 }
             }
             return cases
         }.flatMap { $0 }
-        var seen: [String: Set<Bool>] = [:]
+        var seen = Set<String>()
         for c in cases {
-            XCTAssertEqual(c.offered, c.change, c.label)
-            XCTAssertEqual(c.offered, c.consider, c.label)
-            XCTAssertFalse(c.offeredExpired, c.label)
-            seen[c.kind, default: []].insert(c.offered)
+            for failure in c.failures { XCTFail("\(c.label): \(failure)") }
+            seen.insert(c.kind)
         }
-        let expected: [String: Set<Bool>] = [
-            "keep personal": [false], "keep company": [false],
-            "keepForNow personal": [false], "keepForNow company": [false],
-            "upgrade personal": [true], "downgrade personal": [true], "buyCredits personal": [true],
-            "askLargerSeat company": [true], "askHigherLimit company": [true],
-        ]
-        XCTAssertEqual(seen, expected)
+        XCTAssertEqual(seen, ["keep personal", "keep company", "keepForNow personal", "keepForNow company",
+                              "upgrade personal", "downgrade personal", "buyCredits personal",
+                              "askLargerSeat company", "askHigherLimit company"])
     }
 
-    /// The view model hides only where the link is offered: under Keep, nothing is saved.
-    func testHidingUnderKeepDoesNothing() async throws {
-        let keep = try fixture("fits", [.answer(.never)]).panel
-        XCTAssertFalse(keep.hideOffered(current: true), keep.recommendation.heading)
-        let consider = try fixture("max", [.answer(.often)]).panel
-        XCTAssertTrue(consider.hideOffered(current: true), consider.recommendation.heading)
-        for (panel, saves) in [(keep, 0), (consider, 1)] {
-            let saved = Saved()
+    /// Under Keep … for now, a company account with a request and no comparison extras
+    /// (`panel.comparison` nil): Compare plans and the quiet admin link each open their sheet,
+    /// with the identification warning beside the link where the readings aren't identified.
+    func testBothDestinationsUnderKeep() async throws {
+        let table = try PlanCheckTestTable.load()
+        var found: PlanCheckPanel?
+        search: for name in F.names + ["company-paid", "weekly-company-blocked"] {
+            for answer in [nil] + WorkAnswer.allCases.map(Optional.some) {
+                let choices: [PlanCheckChoice] = [.payer(.company)] + (answer.map { [.answer($0)] } ?? [])
+                guard let p = F.fixture(name, table: table, choices: choices)?.panel,
+                      p.recommendation.isKeep, p.comparison == nil,
+                      case .link(_, _, .request) = p.advice else { continue }
+                found = p
+                break search
+            }
+        }
+        let panel = try XCTUnwrap(found, "a Keep with a request and no comparison extras")
+        XCTAssertEqual(panel.compare, PlanCheckDisplay.comparePlans)
+        for opens in [PlanCheckPanel.Opens.comparison, .request] {
             let vm = PlanCheckViewModel(tools: [panel.tool], load: { _, _ in .panel(panel) },
-                                        save: { _, _, choice in await saved.add(choice) }, copy: { _ in true })
-            vm.seed(panel.tool, account: AccountKey(rawValue: "\(panel.tool.rawValue):synthetic-hide"),
+                                        save: { _, _, _ in }, copy: { _ in true })
+            vm.seed(panel.tool, account: AccountKey(rawValue: "\(panel.tool.rawValue):synthetic-keep"),
                     content: .available(panel))
-            await vm.notNow()
-            await vm.idle(panel.tool)
-            let count = await saved.count
-            XCTAssertEqual(count, saves, panel.recommendation.heading)
+            vm.open(opens)
+            XCTAssertEqual(vm.sheet, opens == .comparison ? .comparison : .request, "\(opens)")
+            if opens == .comparison { XCTAssertNotNil(vm.compareSheet) }
+        }
+        // Not identified: the warning goes with the link.
+        let hidden = try XCTUnwrap(F.fixture("not-identified", table: table, choices: [.payer(.company), .answer(.once)]))
+        if case .link(_, _, .request) = hidden.panel.advice {
+            XCTAssertNotNil(hidden.panel.adviceWarning)
         }
     }
 
@@ -157,57 +202,13 @@ final class PlanCheckQuestionBoxTests: XCTestCase {
         var count: Int { choices.count }
     }
 
-    /// The link's words, its hover hint and the set-aside notice.
-    func testTheWords() {
-        XCTAssertEqual(PlanCheckDisplay.hideSuggestion, "Hide this suggestion")
-        XCTAssertEqual(PlanCheckDisplay.Cards.hideSuggestion,
-                       "Hides this suggestion for 30 days, or until Kvotar’s conclusion changes.")
-        XCTAssertEqual(PlanCheckDisplay.setAside, "Suggestion hidden.")
-    }
-
-    /// Hidden: the notice with its Undo, and the request's link where there is one.
-    func testHiddenReadsSuggestionHidden() throws {
-        let first = try fixture("max", [.answer(.often)])
-        let hidden = try fixture("max", [.answer(.often), .notNow(conclusion: first.panel.conclusionKey,
-                                                                  stopRunID: first.panel.stopRunID)])
-        XCTAssertEqual(hidden.panel.advice, .setAside(notice: "Suggestion hidden.", undo: "Undo", link: nil))
-        XCTAssertFalse(hidden.panel.hideOffered(current: true))
-    }
-
-    /// Tab reaches the link without Full Keyboard Access; Return and Space hide.
-    func testTheLinkByKeyboard() throws {
-        for key in [(code: UInt16(36), chars: "\r"), (code: UInt16(49), chars: " ")] {
-            var hidden = 0
-            let link = PlanCheckHideLink { hidden += 1 }.padding(8).environmentObject(PlanCheckHoverCards())
-            try TestEvents.opening()
-            let hosting = NSHostingView(rootView: link)
-            hosting.frame = NSRect(x: 0, y: 0, width: 240, height: 40)
-            let window = NSWindow(contentRect: hosting.frame.offsetBy(dx: -20_000, dy: -20_000),
-                                  styleMask: [.titled], backing: .buffered, defer: false)
-            window.contentView = hosting
-            defer { window.orderOut(nil); window.contentView = nil }
-            _ = NSApplication.shared
-            window.orderFrontRegardless()
-            window.makeKey()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-            try TestEvents.press(key.code, key.chars, in: window)
-            XCTAssertEqual(hidden, 0, "no focus before Tab")
-            try TestEvents.tab(window)
-            XCTAssertEqual(hidden, 0, "Tab only moves focus")
-            try TestEvents.press(key.code, key.chars, in: window)
-            XCTAssertEqual(hidden, 1, "key \(key.code)")
-        }
-    }
-
-    /// The window opens with nothing on the link: no focus, so no ring and no card, and Space
-    /// hides nothing. Tab reaches it, its card shows, and Return hides. Under each `Consider …`
-    /// kind that offers the link.
-    func testTheWindowOpensWithoutFocusOnTheLink() async throws {
-        for picture in ["rec-upgrade", "rec-downgrade", "rec-credits", "rec-ask-limit"] {
+    /// The full window opens with nothing focused: Space on open saves nothing, under each
+    /// heading kind, Keep and Keep … for now included (restored from the Hide link's test, item 58).
+    func testSpaceOnOpeningSavesNothing() async throws {
+        for picture in ["rec-keep", "rec-keep-for-now", "rec-upgrade", "rec-downgrade", "rec-credits", "rec-ask-limit"] {
             let shown = try XCTUnwrap(PlanCheckPreviews.state(picture, table: try PlanCheckTestTable.load()),
                                       picture).viewModel
             let panel = try XCTUnwrap(shown.panel, picture)
-            XCTAssertTrue(panel.hideOffered(current: true), picture)
             let tool = shown.selected
             let saved = Saved()
             let vm = PlanCheckViewModel(tools: [tool], selected: tool, load: { _, _ in .panel(panel) },
@@ -215,10 +216,8 @@ final class PlanCheckQuestionBoxTests: XCTestCase {
                                         clock: .fixed(PlanCheckFixtures.base + PlanCheckFixtures.end))
             vm.accountChanged(tool, to: AccountKey(rawValue: "\(tool.rawValue):synthetic-focus"))
             await vm.idle(tool)
-            XCTAssertEqual(vm.panel?.hideOffered(current: true), true, picture)
-            let cards = PlanCheckHoverCards()
             try TestEvents.opening()
-            let hosting = NSHostingView(rootView: PlanCheckView(viewModel: vm, presentsSheets: false, cards: cards)
+            let hosting = NSHostingView(rootView: PlanCheckView(viewModel: vm, presentsSheets: false)
                 .frame(width: 640, height: 900))
             hosting.frame = NSRect(x: 0, y: 0, width: 640, height: 900)
             let window = NSWindow(contentRect: hosting.frame.offsetBy(dx: -20_000, dy: -20_000),
@@ -228,24 +227,27 @@ final class PlanCheckQuestionBoxTests: XCTestCase {
             window.orderFrontRegardless()
             window.makeKey()
             TestEvents.wait(0.4)
-            XCTAssertNotEqual(cards.active, "hide-suggestion", "\(picture): on open")
             try TestEvents.space(window)
-            await vm.idle(tool)
-            let afterSpace = await saved.count
-            XCTAssertEqual(afterSpace, 0, "\(picture): Space on open hides nothing")
-            var tabs = 0
-            while cards.active != "hide-suggestion", tabs < 12 {
-                try TestEvents.tab(window)
-                tabs += 1
-            }
-            XCTAssertEqual(cards.active, "hide-suggestion", "\(picture): Tab reaches the link")
-            try TestEvents.returnKey(window)
             for _ in 0..<50 { await Task.yield() }
             await vm.idle(tool)
-            let choices = await saved.choices
-            XCTAssertEqual(choices.count, 1, "\(picture): Return hides")
-            if case .notNow? = choices.first {} else { XCTFail("\(picture): \(choices)") }
+            let afterSpace = await saved.choices
+            XCTAssertEqual(afterSpace, [], "\(picture): Space on open saves nothing")
+            XCTAssertNil(vm.sheet, "\(picture): Space on open opens nothing")
+            XCTAssertEqual(vm.panel, panel, "\(picture): unchanged")
         }
+    }
+
+    /// The payer changes on the same record: the same Keep heading keeps one Compare plans, and
+    /// the admin link comes and goes with the company payer alone.
+    func testAPayerChangeUnderKeep() throws {
+        let mine = try fixture("fits")
+        let company = try fixture("fits", [.payer(.company)])
+        XCTAssertTrue(mine.panel.recommendation.isKeep)
+        XCTAssertTrue(company.panel.recommendation.isKeep)
+        XCTAssertEqual(mine.panel.advice, .none)
+        XCTAssertEqual(company.panel.advice, .link(note: nil, label: PlanCheckDisplay.writeToAdmin, opens: .request))
+        XCTAssertEqual(mine.panel.compare, PlanCheckDisplay.comparePlans)
+        XCTAssertEqual(company.panel.compare, PlanCheckDisplay.comparePlans)
     }
 
     // MARK: No ‹ Overview in a tab (33 f)

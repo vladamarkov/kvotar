@@ -158,7 +158,7 @@ final class PlanCheckLayoutViewModelTests: XCTestCase {
         XCTAssertEqual(first.ranges.map(\.short), ["4", "8", "12"])
         XCTAssertEqual(first.ranges.map(\.label), ["4 weeks", "8 weeks", "12 weeks"])
         XCTAssertEqual(first.currentMark, "100% · Current")
-        XCTAssertEqual(first.lineLabel, "100% of selected allowance")
+        XCTAssertEqual(first.legend, ["Your use", "Selected allowance", "Use past it"])
         XCTAssertNil(first.hint, "named plans are marked")
         vm.setCompareRange(.twelve)
         let twelve = try XCTUnwrap(vm.compareSheet)
@@ -168,10 +168,14 @@ final class PlanCheckLayoutViewModelTests: XCTestCase {
         XCTAssertEqual(twelve.range, .twelve)
     }
 
-    func testCodexSaysItsSizesArentVerified() throws {
+    /// Item 58: Codex Plus names its neighbours under the slider's ends, with the hint that
+    /// Kvotar doesn't know their usage.
+    func testCodexNamesItsNeighboursWithoutPlacingThem() throws {
         let state = try XCTUnwrap(PlanCheckPreviews.state("compare", table: table))
         let sheet = try XCTUnwrap(state.viewModel.compareSheet)
-        XCTAssertEqual(sheet.hint, "Drag to try a different allowance. Plan sizes aren’t verified.")
+        XCTAssertEqual(sheet.hint, "Drag to try a different allowance. Kvotar doesn’t know how much usage Go or Pro 100 include, so they have no place on the scale.")
+        XCTAssertEqual(sheet.smallerEnd, "Smaller: Go · $8/mo")
+        XCTAssertEqual(sheet.largerEnd, "Larger: Pro 100 · $100/mo")
     }
 
     // MARK: Step 9. Replacing an edited request
@@ -242,8 +246,8 @@ final class PlanCheckLayoutViewModelTests: XCTestCase {
     }
 }
 
-/// Review c6-1, must fix 8: Compare pins the qualification that could reverse its verdict with
-/// the verdict, never only the reassurance; the busiest-week figures are the body's.
+/// Review c6-1, must fix 8: the qualification that could reverse the verdict is the one line under
+/// it, never only the reassurance; the busiest-week figures go under Details (item 58).
 @MainActor
 final class PlanCheckComparePinnedTests: XCTestCase {
     override func setUp() {
@@ -254,16 +258,18 @@ final class PlanCheckComparePinnedTests: XCTestCase {
     func testProPinsTheModelsCreditCost() throws {
         let sheet = try XCTUnwrap(PlanCheckPreviews.state("compare-max", table: PlanCheckTestTable.load())?.viewModel.compareSheet)
         XCTAssertEqual(sheet.summaryTitle, "Your weekly use would fit.")
-        XCTAssertEqual(sheet.pinned, ["On Pro, Fable is paid with credits, so what it would cost isn’t known."])
+        XCTAssertEqual(sheet.lead, "On Pro, Fable is paid with credits, so what it would cost isn’t known.")
         XCTAssertTrue(sheet.details.first?.hasPrefix("Your busiest week") == true, "\(sheet.details)")
-        XCTAssertFalse(sheet.details.contains { sheet.pinned.contains($0) }, "said once")
+        XCTAssertFalse(sheet.details.contains { $0 == sheet.lead }, "said once")
         XCTAssertFalse(sheet.summary.contains { $0.hasPrefix("It costs") }, "the price beside the selection says it")
     }
 
-    /// With nothing that could reverse it, the verdict's first line is pinned as before.
-    func testWithNoQualificationTheFirstLineIsPinned() throws {
+    /// With nothing that could reverse it, the summary's first line is the one under the title;
+    /// every other line is in Details, once.
+    func testWithNoQualificationTheFirstLineLeads() throws {
         let sheet = try XCTUnwrap(PlanCheckPreviews.state("compare", table: PlanCheckTestTable.load())?.viewModel.compareSheet)
-        XCTAssertFalse(sheet.pinned.isEmpty)
-        XCTAssertEqual(sheet.pinned + sheet.details, sheet.pinned + sheet.summary.filter { !sheet.pinned.contains($0) })
+        let lead = try XCTUnwrap(sheet.lead)
+        XCTAssertEqual([lead] + sheet.details, sheet.summary)
+        XCTAssertEqual(Set(sheet.details).count, sheet.details.count)
     }
 }

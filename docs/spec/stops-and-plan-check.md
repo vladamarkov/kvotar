@@ -535,15 +535,15 @@ early look under What it feeds is Part B's. The rules each import follows are un
 
 Built (Part B, step 2): the rules below in Core, from the plan on record to the conclusion, the one
 action and the request as cases and numbers, what the developer said kept with how it ended, and
-the reader. Built (step 3): the window, every word in it, the question, `Not now`, who pays, the
-comparison, the price, the request and its amount. Built (step 4): the `Plan check ›` link beside
+the reader. Built (step 3): the window, every word in it, the question, `Not now` (removed
+2026-12-22), who pays, the comparison, the price, the request and its amount. Built (step 4): the `Plan check ›` link beside
 History and the [popover line](#the-popover-line). A Debug build can also open the window on
 synthetic states through the `KVOTAR_PLAN_CHECK_FIXTURE` diagnostics switch
 ([Code and tests](#code-and-tests)).
 
 ### Where it lives
 
-A window of its own, titled **`Plan Check`**, 640 × 660 points, at least 460 × 420. One tool at a
+A window of its own, titled **`Plan Check`**, 640 × 740 points (660 until 2026-12-22, superseded by [Plan Check v2](plan-check-v2.md), “Where the window opens”), at least 460 × 420. One tool at a
 time, for the account the popover shows: it offers the same tools as the popover's tabs, and with
 two a `Claude | Codex` switch (spoken `Tool`) picks the panel; with one there is no switch. A tool
 offered before its first reading says `No readings of Codex yet.`, and the window stays on it when
@@ -564,8 +564,8 @@ In this order:
 2. While new requests are blocked, the block and its scheduled reset.
 3. **One conclusion** as the heading, with one or two sentences of evidence under it.
 4. A small chart, only where it makes the evidence easier to see.
-5. **One suggestion** with one button, where the rules below give one; `Hide this suggestion` beside it
-   under a `Consider …` heading only (Plan Check v2).
+5. **One suggestion** with one button, where the rules below give one. (`Hide this suggestion` was
+   removed on 2026-12-22: [Plan Check v2](plan-check-v2.md), ruling 33 e.)
 6. `Why this conclusion?`, closed: the rule that was applied, the dated readings, the resets and
    the coverage.
 7. [The question about work](#the-question-about-work), closed.
@@ -940,6 +940,10 @@ stretch without fresh readings has an unknown length. A limit with no reset says
 
 ### Not now
 
+**Superseded on 2026-12-22 ([Plan Check v2](plan-check-v2.md), item 58): `Not now` is gone. A
+suggestion is never set aside; a stored `notNow` is ignored and dropped at the account's next
+ordinary save.** What follows is kept as the record of what it did.
+
 `Not now` sets one suggestion aside, for that tool, account and conclusion, and hides its popover
 line. It can be undone. It ends with a new stop, another conclusion, or after 30 days. It changes
 no answer, and a request stays reachable as a plain link. In Plan Check v2 it is offered only under a
@@ -1043,7 +1047,8 @@ sends; Kvotar sends nothing.
 - **After `It’s shared`** the message asks which limit applies, an amount already added is removed,
   and `Why this conclusion?` says `You told us this limit is shared.` `It’s only mine` reverses it
   without bringing the amount back. Keyboard focus stays on the replaced link.
-- **`Never` and `Not now` keep the request reachable** while a pattern or a block stands.
+- **`Never` keeps the request reachable** while a pattern or a block stands (`Not now` did too
+  until it was removed on 2026-12-22).
 - **`Copy message` copies exactly the preview,** and only once a read that started after the
   latest change (a run written, a choice saved, a deadline, a wake, an account change) has
   confirmed the facts; until then it is off with `Checking the latest readings…`. It checks the
@@ -1080,14 +1085,14 @@ Built (step 4), as ruled on 2026-12-16 (ruling 5 replaced the return with a new 
 **Overruled by [Plan Check v2](plan-check-v2.md#implementation-status) (ruling 29 c).** The
 recommendation is now part of the popover's plan row for every account, a Keep too, with no close
 mark: the *Where*, *When*, *Look*, close-mark and *It returns* rules below are replaced there. The
-24-hour settling rule, `Not now`, the expired result, the not-drawn cases and the reads with the
-window closed still hold as written.
+24-hour settling rule, the expired result, the not-drawn cases and the reads with the window
+closed still hold as written; `Not now` no longer exists (2026-12-22).
 
 - **Where.** Under the recommendation's place and above `Usage breakdown`
   ([popover](popover.md#section-order)), also when there is no recommendation, on the tab of the
   tool it is about and only in the content phase. The app window shares it.
 - **When.** `PlanCheckLine.visible(result, now)`, pure, in Core: the window has a suggestion that is
-  not set aside (`Never`, `Not now`), the account's first own reading is at least 24 hours old, and
+  not set aside (`Never`; `Not now` until 2026-12-22), the account's first own reading is at least 24 hours old, and
   the line is not closed. Nothing else decides. So there is no line under an early look, for room to
   spare on a company seat, or with only the plain `Compare plans` link. Where the developer pays,
   room to spare has a comparison, and so a line.
@@ -1104,7 +1109,7 @@ window closed still hold as written.
   popover is open moves what is under it.
 - **It opens the window on the tool it stood under,** and the window reads the account again, so a
   switch in between never shows the other account's conclusion.
-- **The close mark hides the line only.** The suggestion and `Not now` stay as they were. It is
+- **The close mark hides the line only.** The suggestion stays as it was. It is
   saved at once, with the latest stop's first run id, in the same `plan_check.…` value
   ([storage](storage.md)); if the save fails the line comes back. Nothing about it is said in the
   window, not even when the read after it fails. It stays hidden across launches.

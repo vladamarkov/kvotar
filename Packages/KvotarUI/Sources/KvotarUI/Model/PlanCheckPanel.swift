@@ -207,15 +207,19 @@ public struct PlanCheckPanel: Sendable, Equatable {
         public let opens: Opens
     }
 
-    /// The suggestion's place, after `Never` and `Not now` are applied.
+    /// The suggestion's place, after `Never` and the heading are applied. Under a `Keep …`
+    /// heading there is no suggestion: Compare plans is the one prominent button, with at most a
+    /// quiet `Write to your admin` link or the smaller plan's price note beside it.
     public enum Advice: Sendable, Equatable {
         case none
         case shown(Suggestion)
-        /// `Suggestion set aside.` with `Undo`; a request stays reachable by a plain link.
-        case setAside(notice: String, undo: String, link: String?)
-        /// No suggestion, one plain link: `Write to your admin` after `Never`, or `Compare plans`
-        /// after an entered price ended a smaller plan (then `note` says why).
+        /// No suggestion, one plain link: `Write to your admin` after `Never` or under a Keep
+        /// heading, or `Compare plans` after an entered price ended a smaller plan (then `note`
+        /// says why).
         case link(note: String?, label: String, opens: Opens)
+        /// Under a Keep heading, why the smaller plan is not suggested (`At your price, … would
+        /// not cost less.`), above the prominent Compare plans.
+        case note(String)
     }
 
     public struct Why: Sendable, Equatable {

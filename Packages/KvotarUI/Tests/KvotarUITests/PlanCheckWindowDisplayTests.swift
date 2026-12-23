@@ -125,8 +125,9 @@ final class PlanCheckWindowDisplayTests: XCTestCase {
 
     /// `Compare plans` beside the suggestion, unless the suggestion's own button opens it.
     func testComparePlansIsOfferedOnce() throws {
-        XCTAssertNil(try fixture("room-to-spare").panel.compare, "the suggestion's button opens it")
-        let aside = try fixture("set-aside").panel
+        XCTAssertNil(try fixture("compare-max").panel.compare, "Consider downgrading: the suggestion's button opens it")
+        XCTAssertEqual(try fixture("room-to-spare").panel.compare, "Compare plans", "under Keep, the one button")
+        let aside = try fixture("old-not-now").panel
         XCTAssertNotNil(aside.comparison)
         XCTAssertEqual(aside.compare, "Compare plans")
     }

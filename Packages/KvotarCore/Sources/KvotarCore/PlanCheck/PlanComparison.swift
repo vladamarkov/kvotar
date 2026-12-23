@@ -64,6 +64,9 @@ public enum PlanComparison {
         /// The proven minimum as a share of today's allowance, unscaled: over 100, the current
         /// plan was not enough that week. Nil with no figure.
         public let use: Double?
+        /// The target's allowance of this limit as a share of today's, in percent, from the same
+        /// scale as `share`: `use` against it is `share`. Nil where the limit is not projected.
+        public let allowance: Double?
     }
 
     /// Something that could change the outcome.
@@ -171,6 +174,13 @@ public enum PlanComparison {
         let percent: Double?
         let ratio: Double?
         let estimated: Bool
+
+        /// The target's allowance as a share of today's, in percent.
+        var allowance: Double? {
+            if let percent { return percent }
+            guard let ratio, ratio > 0 else { return nil }
+            return 100 / ratio
+        }
 
         func share(_ use: Double) -> Double {
             if let percent { return use * 100 / percent }
@@ -412,7 +422,7 @@ public enum PlanComparison {
         let rescued = row.rescued
         guard let scale else {
             return Week(limit: limit, period: row.period, share: nil, capped: capped, rescued: rescued,
-                        covered: row.covered, projected: false, use: nil)
+                        covered: row.covered, projected: false, use: nil, allowance: nil)
         }
         let sum = limit.isWeekly ? row.atLeast : nil
         var low = [row.observed, counted, sum].compactMap { $0 }.max()
@@ -423,7 +433,7 @@ public enum PlanComparison {
         }
         guard let low else {
             return Week(limit: limit, period: row.period, share: nil, capped: capped, rescued: rescued,
-                        covered: row.covered, projected: true, use: nil)
+                        covered: row.covered, projected: true, use: nil, allowance: scale.allowance)
         }
         let most: Double? = capped || rescued || assumed ? nil
             : limit.isWeekly ? row.atMost.map { max($0, low) }
@@ -432,7 +442,8 @@ public enum PlanComparison {
                     share: Share(value: scale.share(low), atLeast: most != low,
                                  estimated: scale.estimated || assumed, assumed: assumed,
                                  versusTarget: scale.relation(low), mostVersusTarget: most.map(scale.relation)),
-                    capped: capped, rescued: rescued, covered: row.covered, projected: true, use: low)
+                    capped: capped, rescued: rescued, covered: row.covered, projected: true, use: low,
+                    allowance: scale.allowance)
     }
 
     /// The target's monthly price less what the account pays now, only where both are known, in

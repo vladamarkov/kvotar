@@ -28,6 +28,16 @@ final class PlanCheckEvidenceTests: XCTestCase {
         return (result, panel)
     }
 
+    /// The comparison's suggestion for the same record, whatever the heading shows of it.
+    private func suggestion(_ r: F.Recorder, asOf: TimeInterval? = nil,
+                            state: PlanCheckState = .init()) throws -> PlanCheckPanel.Suggestion? {
+        let t = try PlanCheckTestTable.load()
+        let asOf = asOf ?? end
+        let result = r.evaluate(asOf: asOf, table: t, state: state)
+        return PlanCheckTestTable.suggestion(result, context: .init(email: "ana@example.com", identified: true,
+                                                                    planBadge: nil, table: t, now: F.base + asOf))
+    }
+
     private func words(_ p: PlanCheckPanel) -> [String] { [p.heading] + p.sentences }
 
     /// A saved reset used at `used` % `days` before the deadline, the weekly at 5 % after it.
@@ -298,22 +308,24 @@ final class PlanCheckEvidenceTests: XCTestCase {
 
     // MARK: Prices and spend
 
-    /// The only plain link to the comparison: after an entered price ended a suggestion.
+    /// After an entered price ended a suggestion, under its Keep heading: the note says why,
+    /// above the one prominent Compare plans.
     func testThePlainLink() throws {
         // Room to spare on Plus, entered at $8: Go would not cost less.
         let r = codex()
         r.history()
         let (_, p) = try panel(r, state: .init(enteredPrice: .init(amount: "8", currency: "USD", rows: ["codex-plus"],
                                                                    word: "plus", at: at - 600)))
-        guard case .link(let note, let label, let opens) = p.advice else { return XCTFail("\(p.advice)") }
-        XCTAssertEqual(note, "At your price, Go would not cost less.")
-        XCTAssertEqual(label, "Compare plans")
-        XCTAssertEqual(opens, .comparison)
+        XCTAssertTrue(p.recommendation.isKeep)
+        XCTAssertEqual(p.advice, .note("At your price, Go would not cost less."))
+        XCTAssertEqual(p.compare, "Compare plans")
         // Nowhere else, though rules 8 to 10 and 12 to 16 have something to compare. (A company
-        // account with nothing to ask has a plain link to a neutral request instead.)
+        // account with nothing to ask, or under a Keep heading, has a plain link to its request.)
         for f in PlanCheckFixtures.all(table: try PlanCheckTestTable.load()) {
             if case .link(_, _, .comparison) = f.panel.advice { XCTFail("\(f.name) has a plain link") }
-            if case .link(_, _, .request) = f.panel.advice {
+            if case .note = f.panel.advice { XCTFail("\(f.name) has a price note") }
+            // A request behind the quiet link: a neutral question, or under a Keep heading.
+            if case .link(_, _, .request) = f.panel.advice, !f.panel.recommendation.isKeep {
                 XCTAssertEqual(f.panel.request?.neutral, true, f.name)
             }
         }
@@ -327,11 +339,10 @@ final class PlanCheckEvidenceTests: XCTestCase {
         let (result, p) = try panel(r, state: .init(enteredPrice: .init(amount: "8", currency: "EUR", rows: ["codex-plus"],
                                                                         word: "plus", at: at - 600)))
         XCTAssertEqual(result.action, .none(.pricesNotComparable))
-        guard case .link(let note, let label, let opens) = p.advice else { return XCTFail("\(p.advice)") }
+        guard case .note(let note) = p.advice else { return XCTFail("\(p.advice)") }
         XCTAssertEqual(note, "Your price is in another currency than Go’s, so Kvotar can’t say which costs less.")
-        XCTAssertFalse(note?.contains("not cost less") ?? true)
-        XCTAssertEqual(label, "Compare plans")
-        XCTAssertEqual(opens, .comparison)
+        XCTAssertFalse(note.contains("not cost less"))
+        XCTAssertEqual(p.compare, "Compare plans")
     }
 
     func testAPriceBelongsToItsPlan() throws {
@@ -348,33 +359,32 @@ final class PlanCheckEvidenceTests: XCTestCase {
 
     func testSpendAfterAnEditedPrice() throws {
         let r = spendHistory(managed: false)
-        guard case .shown(let list) = try panel(r).1.advice else { return XCTFail("a suggestion") }
+        guard let list = try suggestion(r) else { return XCTFail("a suggestion") }
         XCTAssertEqual(list.title, "Compare your credit spend with Max.")
         XCTAssertEqual(list.line, "You have spent $90 on credits this month; Max lists at $80 more than Pro.")
 
         let price = PlanCheckState(enteredPrice: .init(amount: "18", currency: "USD", rows: ["claude-pro"],
                                                        word: "pro", at: at - 600))
         let priced = try panel(r, state: price).1
-        guard case .shown(let ordinary) = priced.advice else { return XCTFail("a suggestion") }
+        guard let ordinary = try suggestion(r, state: price) else { return XCTFail("a suggestion") }
         XCTAssertEqual(ordinary.title, "A larger plan could help.", "an entered price brings the ordinary row back")
         XCTAssertEqual(comparisonLines(priced, "Usage credits"),
                        ["Pay for extra usage after a limit runs out.", "Credit spend reported on Mar 19 was $90."],
                        "the spend stands beside the list price, with no difference worked out")
 
-        let old = try panel(r, asOf: end + 11 * minute).1
-        guard case .shown(let aged) = old.advice else { return XCTFail("a suggestion") }
+        guard let aged = try suggestion(r, asOf: end + 11 * minute) else { return XCTFail("a suggestion") }
         XCTAssertEqual(aged.title, "A larger plan could help.", "a figure 10 minutes old")
 
         // March's figure stays a dated fact, and is no spend of April's.
         let april = try panel(r, asOf: F.offset(4, 1) + hour).1
-        guard case .shown(let next) = april.advice else { return XCTFail("a suggestion") }
+        guard let next = try suggestion(r, asOf: F.offset(4, 1) + hour) else { return XCTFail("a suggestion") }
         XCTAssertEqual(next.title, "A larger plan could help.")
         XCTAssertFalse((comparisonLines(april, "Usage credits") + [next.line ?? ""]).contains { $0.contains("this month") })
     }
 
     func testOrganizationSpend() throws {
         let p = try panel(spendHistory(managed: true)).1
-        guard case .shown(let s) = p.advice else { return XCTFail("a suggestion") }
+        guard let s = try suggestion(spendHistory(managed: true)) else { return XCTFail("a suggestion") }
         XCTAssertEqual(s.title, "A larger plan could help.")
         let all = [s.title, s.line ?? ""] + p.why.facts + comparisonLines(p, "Usage credits")
         XCTAssertFalse(all.contains { $0.contains("$90") }, "an organization's meter stays apart")
@@ -932,7 +942,7 @@ final class PlanCheckConditionTests: XCTestCase {
         FixtureTimeZone.pin(self)
         let f = try XCTUnwrap(PlanCheckFixtures.fixture("weekly-company-blocked", table: PlanCheckTestTable.load(),
                                                         choices: [.payer(.developer)]))
-        guard case .shown(let suggestion) = f.panel.advice else { return XCTFail("\(f.panel.advice)") }
+        let suggestion = try XCTUnwrap(PlanCheckTestTable.suggestion(f.result, context: f.context))
         XCTAssertEqual(suggestion.title, "Compare your options.")
         // Blocked now, so the suggestion carries no line of its own.
         XCTAssertTrue(suggestion.line == nil
@@ -943,7 +953,7 @@ final class PlanCheckConditionTests: XCTestCase {
         XCTAssertFalse(rows.contains { $0.title.hasPrefix("Team Premium") })
 
         let max = try XCTUnwrap(PlanCheckFixtures.fixture("max-or-ultra", table: PlanCheckTestTable.load()))
-        guard case .shown(let same) = max.panel.advice else { return XCTFail("\(max.panel.advice)") }
+        let same = try XCTUnwrap(PlanCheckTestTable.suggestion(max.result, context: max.context))
         XCTAssertEqual(same.line, "Kvotar can’t tell whether you have Max or Ultra.")
     }
 }

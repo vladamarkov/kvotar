@@ -17,9 +17,6 @@ public enum PlanCheckChoice: Sendable, Equatable {
     case price(amount: String, currency: String, rows: [String], word: String?, tier: String? = nil,
                payer: PlanTable.Payer? = nil)
     case clearPrice
-    /// `Not now` for this conclusion and its latest stop.
-    case notNow(conclusion: String, stopRunID: Int64?)
-    case undoNotNow
     /// The popover line's close mark, for the latest stop the line knew (nil: none yet).
     case closeLine(stopRunID: Int64?)
     /// Who reset one limit at one early reset, from the week's details. Saved through
@@ -49,9 +46,6 @@ extension PlanCheckState {
             state.enteredPrice = .init(amount: amount, currency: currency, rows: rows, word: word,
                                        tier: tier, payer: payer, at: at)
         case .clearPrice: state.enteredPrice = nil
-        case .notNow(let conclusion, let stopRunID):
-            state.notNow = .init(conclusion: conclusion, stopRunID: stopRunID, at: at)
-        case .undoNotNow: state.notNow = nil
         case .closeLine(let stopRunID): state.lineClosed = .init(stopRunID: stopRunID, at: at)
         case .resetAnswer(let value, let reset): state = state.answeringReset(reset, value: value, at: at)
         }
