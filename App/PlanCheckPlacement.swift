@@ -1,14 +1,16 @@
-import CoreGraphics
+import AppKit
 
-/// Where the Plan Check window opens (docs/spec/plan-check-v2.md, ruling 31): where the click was,
-/// never where the window was last left. AppKit-free, in screen coordinates with the origin at the
-/// bottom left; the controller supplies the frames.
-enum PlanCheckPlacement {
+/// Where a window opens: the Plan Check window (docs/spec/plan-check-v2.md, ruling 31) and the
+/// History window (docs/spec/history.md, "Where it opens"). Where the click was, never where the
+/// window was last left. The rules themselves are AppKit-free, in screen coordinates with the
+/// origin at the bottom left; the controller supplies the frames. The file keeps its first
+/// window's name so the test target's list of sources stays as it is.
+enum WindowPlacement {
     enum Source: Equatable {
-        /// The popover's status item, whose frame is taken before the popover closes.
+        /// The status item, whose frame is taken before the popover closes.
         case menuBarItem
-        /// The standalone Kvotar window, which closes as Plan Check opens.
-        case kvotarWindow
+        /// A window the click came from: the standalone Kvotar window, or History.
+        case window
     }
 
     /// What the window opens against: the source's frame and the usable frame of its display.
@@ -29,7 +31,8 @@ enum PlanCheckPlacement {
     static let gapBelowMenuBar: CGFloat = 32
 
     /// The frame for a window of `size`: centred under the status item and `gapBelowMenuBar` below
-    /// the menu bar; level with and centred on the Kvotar window; else centred on the main screen.
+    /// the menu bar; level with and centred on the window it came from; else centred on the main
+    /// screen.
     /// Always inside the usable screen: moved first, shrunk only where it cannot fit.
     static func frame(anchor: Anchor?, mainScreen: CGRect, size: CGSize) -> CGRect {
         let screen = anchor?.screen ?? mainScreen
@@ -41,7 +44,7 @@ enum PlanCheckPlacement {
         case .menuBarItem?:
             midX = anchor!.frame.midX
             top = screen.maxY - gapBelowMenuBar
-        case .kvotarWindow?:
+        case .window?:
             midX = anchor!.frame.midX
             top = anchor!.frame.maxY
         case nil:
@@ -67,5 +70,13 @@ enum PlanCheckPlacement {
             return !seen.isNull && seen.width >= draggableTitleBar.width
                 && seen.height >= draggableTitleBar.height
         }
+    }
+}
+
+extension WindowPlacement.Screens {
+    /// The displays' usable frames as they are now.
+    @MainActor static func current() -> Self {
+        let all = NSScreen.screens.map(\.visibleFrame)
+        return Self(main: NSScreen.main?.visibleFrame ?? all.first ?? .zero, all: all)
     }
 }

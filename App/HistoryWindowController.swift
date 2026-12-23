@@ -4,7 +4,7 @@ import KvotarCore
 import KvotarUI
 
 /// Owns the History window (STEP_109) — the app's first real `NSWindow`. One instance for the
-/// process: `show()` creates it lazily and every later call brings the same window forward.
+/// process: `show(from:)` creates it lazily and every later call brings the same window forward.
 ///
 /// **Activation policy stays `.accessory`** (recorded decision, STEP_109 task 5). `LSUIElement`
 /// makes this a menu-bar app with no dock icon; a window can still become key under `.accessory`,
@@ -20,11 +20,16 @@ import KvotarUI
 final class HistoryWindowController: NSObject, NSWindowDelegate {
     let viewModel: HistoryPageViewModel
     private var window: NSWindow?
-    /// The page's Plan Check link.
-    var onOpenPlanCheck: () -> Void = {}
+    /// The page's Plan Check link, given this window to open against (`windowAnchor`).
+    var onOpenPlanCheck: (WindowPlacement.Anchor?) -> Void = { _ in }
 
     /// Puts the window in front. Tests record instead, so no window reaches the screen.
     private let present: (NSWindow) -> Void
+    /// The displays' usable frames, read at each open; tests pass synthetic ones.
+    private let screens: @MainActor () -> WindowPlacement.Screens
+    /// The saved frame's name; tests pass their own so the app's saved size is never touched.
+    private let autosaveName: String
+    private var keyMonitor: Any?
 
     /// How long a burst of writes is gathered into one "records changed".
     private let coalesce: Duration
@@ -36,38 +41,82 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
          present: @escaping (NSWindow) -> Void = { window in
              NSApp.activate(ignoringOtherApps: true)
              window.makeKeyAndOrderFront(nil)
-         }) {
+         },
+         screens: @escaping @MainActor () -> WindowPlacement.Screens = { .current() },
+         autosaveName: String = HistoryWindowController.frameName) {
         self.viewModel = HistoryPageViewModel(load: load, today: today)
         self.coalesce = coalesce
         self.present = present
+        self.screens = screens
+        self.autosaveName = autosaveName
         super.init()
     }
 
     var windowForTesting: NSWindow? { window }
 
-    /// Opens the page on `30 days`: every open is the ordinary one (docs/spec/history.md,
-    /// "The period").
-    func show() {
+    /// From closed, the page opens on `30 days` (docs/spec/history.md, "The period"), at its
+    /// remembered size, against `anchor`, the surface the click came from (`WindowPlacement`).
+    /// Open or minimised (the page is open until the window closes), it is restored and raised
+    /// where it is, on any display: the period, the held pages and the scroll stay. Only when no
+    /// draggable piece of its title bar is on a display is it placed again, still not reset.
+    func show(from anchor: WindowPlacement.Anchor? = nil) {
         let window = self.window ?? makeWindow()
         self.window = window
-        Self.keepMinimum(window)
-        // Every way in opens on `30 days`; a page already held swaps in at once.
-        viewModel.open()
+        let wasOpen = viewModel.isOpen
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        let screens = self.screens()
+        if !wasOpen || !WindowPlacement.isReachable(window.frame, screens: screens.all) {
+            let size = Self.atLeastMinimum(window.frame.size, of: window)
+            window.setFrame(WindowPlacement.frame(anchor: anchor, mainScreen: screens.main, size: size),
+                            display: false)
+        }
+        // From closed, `30 days`; a page already held swaps in at once.
+        if !wasOpen { viewModel.open() }
         present(window)
     }
 
-    /// Wires both ways in to `show`: the status-item menu item, and the popover's footer
-    /// `History ›`. The footer first closes the active quota surface, popover or window: a
-    /// transient popover, or a window, left behind a new key window is a stale sheet the user
-    /// must dismiss separately (STEP_204). History keeps its own controller and is not routed by
-    /// the presenter (REV-99 §2.3a).
-    func connect(menuItem: inout (() -> Void)?, popover: AppViewModel,
+    /// What each way in opens against, each read when its click lands.
+    struct Anchors {
+        /// The quota surface that shows the footer, popover or Kvotar window, read before it closes.
+        var surface: () -> WindowPlacement.Anchor?
+        /// The status item, popover shown or not.
+        var statusItem: () -> WindowPlacement.Anchor?
+        /// The standalone Kvotar window, when it is up.
+        var kvotarWindow: () -> WindowPlacement.Anchor?
+    }
+
+    /// Wires the ways in to `show(from:)`: the menu's `History…`, and the footer `History ›`.
+    ///
+    /// The menu opens History against the door that built it: the status item from the
+    /// right-click, the Kvotar window from its `⋯`, which stays open. The footer reads its surface
+    /// first, then closes the active quota surface, popover or window: a transient popover, or a
+    /// window, left behind a new key window is a stale sheet the user must dismiss separately
+    /// (STEP_204). History keeps its own controller and is not routed by the presenter
+    /// (REV-99 §2.3a).
+    func connect(menuItem: inout ((MenuDoor) -> Void)?, popover: AppViewModel, anchors: Anchors,
                  closeActiveSurface: @escaping () -> Void) {
-        menuItem = { [weak self] in self?.show() }
-        popover.onOpenHistory = { [weak self] in
-            closeActiveSurface()
-            self?.show()
+        menuItem = { [weak self] door in
+            switch door {
+            case .statusItem: self?.show(from: anchors.statusItem())
+            case .kvotarWindow: self?.show(from: anchors.kvotarWindow())
+            }
         }
+        popover.onOpenHistory = { [weak self] in
+            let anchor = anchors.surface()
+            closeActiveSurface()
+            self?.show(from: anchor)
+        }
+    }
+
+    /// This window, for one opened from it (the Plan Check link): its frame and the usable frame
+    /// of the display most of it is on. Nil when it is closed or on no display.
+    var windowAnchor: WindowPlacement.Anchor? {
+        guard let window, viewModel.isOpen else { return nil }
+        let frame = window.frame
+        func area(_ rect: CGRect) -> CGFloat { rect.isNull ? 0 : rect.width * rect.height }
+        guard let screen = screens().all.max(by: { area($0.intersection(frame)) < area($1.intersection(frame)) }),
+              area(screen.intersection(frame)) > 0 else { return nil }
+        return WindowPlacement.Anchor(source: .window, frame: frame, screen: screen)
     }
 
     /// Rows the page reads were written. A burst is gathered into one: an open window then reads
@@ -119,7 +168,8 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
 
     private func makeWindow() -> NSWindow {
         let hosting = NSHostingController(rootView: HistoryPageView(viewModel: viewModel, onOpenPlanCheck: { [weak self] in
-            self?.onOpenPlanCheck()
+            guard let self else { return }
+            self.onOpenPlanCheck(self.windowAnchor)
         }))
         // The window's size follows the frame below, never the page's content.
         hosting.sizingOptions = []
@@ -136,11 +186,12 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         // same instance back with a fresh report. Releasing on close would leave `self.window`
         // dangling and the next open would touch a freed object.
         window.isReleasedWhenClosed = false
-        window.center()
         // A new name: the frame saved by the earlier History window is ignored once, and the page
-        // opens at 860 × 640; later moves and resizes are remembered under this one.
-        window.setFrameAutosaveName(Self.frameName)
+        // opens at 860 × 640; later resizes are remembered under this one. The saved frame gives
+        // the size alone: `show` places the window on every open from closed.
+        window.setFrameAutosaveName(autosaveName)
         window.delegate = self
+        installKeyMonitor(for: window)
         return window
     }
 
@@ -149,15 +200,41 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     /// The least content the page is laid out for, title bar not counted.
     static let minimumContent = NSSize(width: 560, height: 420)
 
-    /// A frame restored from an older save, or set in code, can be smaller than the minimum:
-    /// grown back to it, keeping its top-left corner.
-    private static func keepMinimum(_ window: NSWindow) {
-        let content = window.contentRect(forFrameRect: window.frame)
-        guard content.width < minimumContent.width || content.height < minimumContent.height else { return }
-        let grown = NSRect(x: content.minX, y: content.maxY - max(content.height, minimumContent.height),
-                           width: max(content.width, minimumContent.width),
-                           height: max(content.height, minimumContent.height))
-        window.setFrame(window.frameRect(forContentRect: grown), display: false)
+    /// The size a window opens at: a remembered size smaller than the minimum (an older save, or
+    /// a display too small for the minimum the last time) grows back to it. `WindowPlacement`
+    /// then shrinks it only on a display whose usable frame cannot hold it.
+    private static func atLeastMinimum(_ size: CGSize, of window: NSWindow) -> CGSize {
+        let least = window.frameRect(forContentRect: NSRect(origin: .zero, size: minimumContent)).size
+        return CGSize(width: max(size.width, least.width), height: max(size.height, least.height))
+    }
+
+    // MARK: Keys
+
+    /// What a key does while History is key. An accessory app has no menu bar of its own, so the
+    /// window takes ⌘W and ⌘Q itself; every other key, and any key in another window or sheet,
+    /// passes.
+    enum KeyAction: Equatable, Sendable { case pass, close, quit }
+
+    nonisolated static func keyAction(key: String?, commandOnly: Bool, inThisWindow: Bool) -> KeyAction {
+        guard inThisWindow, commandOnly else { return .pass }
+        switch key?.lowercased() {
+        case "w": return .close
+        case "q": return .quit
+        default: return .pass
+        }
+    }
+
+    private func installKeyMonitor(for window: NSWindow) {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak window] event in
+            guard let window else { return event }
+            switch Self.keyAction(key: event.charactersIgnoringModifiers,
+                                  commandOnly: event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                                  inThisWindow: event.window === window) {
+            case .pass: return event
+            case .close: window.performClose(nil); return nil
+            case .quit: NSApp.terminate(nil); return nil
+            }
+        }
     }
 
     // MARK: NSWindowDelegate
@@ -181,4 +258,10 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         pendingChange = nil
         viewModel.close()
     }
+}
+
+/// Where the §1a menu was opened, carried by its `History…`: the status item's right-click, or the
+/// standalone Kvotar window's `⋯`.
+enum MenuDoor: Equatable {
+    case statusItem, kvotarWindow
 }

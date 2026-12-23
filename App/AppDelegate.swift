@@ -163,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // One menu, two doors: the window's `⋯` button builds the §1a menu through the same
         // builder the right-click uses, so the inventory cannot drift between them.
         quotaWindow.buildMenu = { [weak menuBarController] in
-            menuBarController?.contextMenu() ?? NSMenu()
+            menuBarController?.contextMenu(from: .kvotarWindow) ?? NSMenu()
         }
 
         let surfacePresenter = QuotaSurfacePresenter(popover: menuBarController,
@@ -626,16 +626,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await coordinator?.historyPage(pick: pick)
         })
         self.historyWindow = historyWindow
-        // The page's Plan Check link opens the Plan check in its ordinary opening; History stays
-        // open behind it.
-        historyWindow.onOpenPlanCheck = { [weak self] in self?.planCheckWindow?.show() }
+        // The page's Plan Check link opens the Plan check over History, against it, with no quota
+        // surface to close: not through `openPlanCheck`. History stays open behind it.
+        historyWindow.onOpenPlanCheck = { [weak self] anchor in self?.planCheckWindow?.show(from: anchor) }
         historyWindow.listen(to: coordinator)
-        // Both ways in open the ordinary page, on `30 days`: the status-item menu item, and the
-        // popover's footer `History ›`, which first closes the active quota surface (STEP_204).
-        historyWindow.connect(menuItem: &menuBarController.onOpenHistory, popover: viewModel,
-                              closeActiveSurface: { [weak surfacePresenter] in
-                                  surfacePresenter?.closeActiveSurface()
-                              })
+        // The ways in, each opening against where its click was (docs/spec/history.md, "Where it
+        // opens"): the menu's `History…`, against the status item or the Kvotar window whose `⋯`
+        // built it, and the footer `History ›`, which reads its surface and then closes it
+        // (STEP_204).
+        historyWindow.connect(
+            menuItem: &menuBarController.onOpenHistory, popover: viewModel,
+            anchors: .init(
+                surface: { [weak menuBarController, weak quotaWindow] in
+                    menuBarController?.popoverAnchor ?? quotaWindow?.windowAnchor
+                },
+                statusItem: { [weak menuBarController] in menuBarController?.statusItemAnchor },
+                kvotarWindow: { [weak quotaWindow] in quotaWindow?.windowAnchor }),
+            closeActiveSurface: { [weak surfacePresenter] in
+                surfacePresenter?.closeActiveSurface()
+            })
         setUpPlanCheck(coordinator: coordinator)
         // Wake-from-sleep → force an immediate re-poll. A suspended `Task.sleep` otherwise leaves
         // the popover on the pre-sleep snapshot (stale % / expired countdown after a mid-sleep
@@ -1294,7 +1303,7 @@ extension AppDelegate {
     /// popover row's button, in the popover or the Kvotar window) comes through here, so the
     /// surface it came from is read here, before it closes: the window opens against it.
     func openPlanCheck(tool: Tool?) {
-        let anchor = menuBarController?.planCheckAnchor ?? quotaWindow?.planCheckAnchor
+        let anchor = menuBarController?.popoverAnchor ?? quotaWindow?.windowAnchor
         surfacePresenter?.closeActiveSurface()
         planCheckWindow?.show(tool: tool, from: anchor)
     }
