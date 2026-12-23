@@ -264,8 +264,9 @@ Rules that follow:
 - **The end comes first.** Where a window ended is worked out before it is decided which readings
   are its own, whether it is finished and how near its end it was last read. A Codex window ends at
   its reset, or earlier where the record of weekly windows, OpenAI's report or another window's
-  reading says so. A window whose reading was taken away with nothing in its place may come back, so
-  it ends nothing. A Codex model's week that shares the account's reset ends with the account's.
+  reading says so. History applies [Plan Check’s rule for conflicting Codex dates](plan-check-v2.md#build-one-evidence-record)
+  to the readings available in its own range. A window whose reading was taken away with nothing in
+  its place may come back, so it ends nothing. A Codex model's week that shares the account's reset ends with the account's.
 - **Ended early** means more than 60 seconds before the scheduled reset, the plan check's own test.
 - **Seen or partly seen.** A window is seen when it was read close to its end, or at 100 % at any
   time: use only rises inside a window. Otherwise it is partly seen, and its highest reading is a

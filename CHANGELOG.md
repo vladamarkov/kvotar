@@ -5,6 +5,9 @@ the line of their change.
 
 ## Unreleased
 
+- Plan Check keeps a conflicting saved Codex report from adding an extra week when readings show
+  the same allowance continued. Compare plans shows how many periods are available when the history
+  is short and returns to the verdict when you change the range.
 - Plan Check now counts the first reading of a new Codex week and keeps the last usable reading when a week disappears early.
 
 ## [0.3.0 beta.19 (28)](https://github.com/vladamarkov/kvotar/releases/tag/v0.3.0-beta.19) — 2026-12-23
