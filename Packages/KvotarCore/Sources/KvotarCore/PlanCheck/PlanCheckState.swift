@@ -1,11 +1,12 @@
 import Foundation
 
 /// What the developer said about one account, kept with how each part ended
-/// (docs/spec/stops-and-plan-check.md, "The question about work", "Not now", "Who pays"). One JSON
-/// value per account in `settings`, key `plan_check.<tool>.<account key>`.
+/// (docs/spec/stops-and-plan-check.md, "The question about work", "Who pays"). One JSON value per
+/// account in `settings`, key `plan_check.<tool>.<account key>`.
 ///
-/// A part that ends is kept, marked ended, so the next reading cannot bring it back: a `Not now`
-/// ended by another conclusion stays ended when the first conclusion returns.
+/// A part that ends is kept, marked ended, so the next reading cannot bring it back. A `notNow`
+/// key saved before "Hide this suggestion" was removed is ignored when read and dropped at the
+/// next ordinary save; reading alone never writes it away.
 public struct PlanCheckState: Sendable, Equatable, Codable {
 
     /// A value the developer gave, with the instant they gave it.
@@ -70,21 +71,6 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
             case .unfamiliar(let w)?: return rows.isEmpty && w == word
             case nil: return false
             }
-        }
-    }
-
-    /// `Not now`, for one conclusion and the latest stop it knew.
-    public struct NotNow: Sendable, Equatable, Codable {
-        public var conclusion: String
-        public var stopRunID: Int64?
-        public var at: Int
-        public var ended: Bool
-
-        public init(conclusion: String, stopRunID: Int64?, at: Int, ended: Bool = false) {
-            self.conclusion = conclusion
-            self.stopRunID = stopRunID
-            self.at = at
-            self.ended = ended
         }
     }
 
@@ -160,7 +146,6 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
     /// The developer said the monthly limit is shared (true) or theirs alone (false).
     public var shared: Given<Bool>?
     public var enteredPrice: EnteredPrice?
-    public var notNow: NotNow?
     public var lineClosed: LineClosed?
     /// Nil in a value saved before answers about resets existed.
     public var resetAnswers: [ResetAnswer]?
@@ -170,12 +155,11 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
 
     public init(answer: Given<WorkAnswer>? = nil, payer: Given<PlanTable.Payer>? = nil,
                 shared: Given<Bool>? = nil, enteredPrice: EnteredPrice? = nil,
-                notNow: NotNow? = nil, lineClosed: LineClosed? = nil) {
+                lineClosed: LineClosed? = nil) {
         self.answer = answer
         self.payer = payer
         self.shared = shared
         self.enteredPrice = enteredPrice
-        self.notNow = notNow
         self.lineClosed = lineClosed
     }
 
@@ -265,18 +249,9 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
         return next
     }
 
-    /// Ends a `Not now` on another conclusion, a later stop or after 30 days, and the line's close
-    /// mark on a later stop or after 7 days.
-    public func endingSetAsides(asOf: Int, conclusion: String,
-                                lineKey: PlanCheckResult.LineKey) -> PlanCheckState {
+    /// Ends the line's close mark on a later stop or after 7 days.
+    public func endingLineClosed(asOf: Int, lineKey: PlanCheckResult.LineKey) -> PlanCheckState {
         var next = self
-        if var notNow, !notNow.ended {
-            if notNow.conclusion != conclusion || Self.isLater(lineKey.stopRunID, than: notNow.stopRunID)
-                || asOf - notNow.at >= PlanCheckRules.answerSeconds {
-                notNow.ended = true
-                next.notNow = notNow
-            }
-        }
         if var closed = lineClosed, !closed.ended {
             if Self.isLater(lineKey.stopRunID, than: closed.stopRunID)
                 || asOf - closed.at >= PlanCheckRules.closedLineSeconds {
@@ -296,13 +271,11 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
 
     /// The answer that still holds.
     public var heldAnswer: WorkAnswer? { answer.flatMap { $0.ended ? nil : $0.value } }
-    public var heldNotNow: NotNow? { notNow.flatMap { $0.ended ? nil : $0 } }
 
     /// When the first part that can end by the clock ends.
     func nextEnding() -> Int? {
         var times: [Int] = []
         if let answer, !answer.ended { times.append(answer.at + PlanCheckRules.answerSeconds) }
-        if let notNow, !notNow.ended { times.append(notNow.at + PlanCheckRules.answerSeconds) }
         if let closed = lineClosed, !closed.ended {
             times.append(closed.at + PlanCheckRules.closedLineSeconds)
         }

@@ -19,6 +19,18 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
     private let isOpen: @MainActor (NSWindow) -> Bool
     /// The displays' usable frames, read at each open; tests pass synthetic ones.
     private let screens: @MainActor () -> PlanCheckPlacement.Screens
+    /// The saved frame's name; tests pass their own so the app's saved size is never touched.
+    private let autosaveName: String
+    /// Where the one-time size change is recorded; tests pass their own.
+    private let defaults: UserDefaults
+
+    /// The content size a window opens at the first time (ruling 31, item 58: 740 tall, was 660).
+    static let contentSize = NSSize(width: 640, height: 740)
+    /// The size the window opened at before: a window still exactly this size was never resized.
+    static let previousContentSize = NSSize(width: 640, height: 660)
+    static let frameAutosaveName = "Kvotar.PlanCheck"
+    /// Set once the remembered size has been looked at after the update to 740.
+    static let tallerDefaultKey = "PlanCheckWindow.tallerDefaultApplied"
 
     init(viewModel: PlanCheckViewModel, refresher: PlanCheckRefresher,
          present: @escaping @MainActor (NSWindow) -> Void = { window in
@@ -26,12 +38,16 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
              window.makeKeyAndOrderFront(nil)
          },
          isOpen: @escaping @MainActor (NSWindow) -> Bool = { $0.isVisible || $0.isMiniaturized },
-         screens: @escaping @MainActor () -> PlanCheckPlacement.Screens = PlanCheckWindowController.currentScreens) {
+         screens: @escaping @MainActor () -> PlanCheckPlacement.Screens = PlanCheckWindowController.currentScreens,
+         autosaveName: String = PlanCheckWindowController.frameAutosaveName,
+         defaults: UserDefaults = .standard) {
         self.viewModel = viewModel
         self.refresher = refresher
         self.present = present
         self.isOpen = isOpen
         self.screens = screens
+        self.autosaveName = autosaveName
+        self.defaults = defaults
         super.init()
     }
 
@@ -85,7 +101,7 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: view)
         hosting.sizingOptions = []
         let container = NSViewController()
-        container.view = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 660))
+        container.view = NSView(frame: NSRect(origin: .zero, size: Self.contentSize))
         container.addChild(hosting)
         hosting.view.frame = container.view.bounds
         hosting.view.autoresizingMask = [.width, .height]
@@ -93,14 +109,26 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
         let window = PlanCheckWindow(contentViewController: container)
         window.title = PlanCheckDisplay.windowTitle
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 640, height: 660))
+        window.setContentSize(Self.contentSize)
         window.minSize = NSSize(width: 460, height: 420)
         window.isReleasedWhenClosed = false
-        // The saved frame gives the size alone: `show` places it on every open from closed.
-        window.setFrameAutosaveName("Kvotar.PlanCheck")
+        // The saved frame gives the size alone: `show` places it on every open from closed, never
+        // taller than the display allows.
+        window.setFrameAutosaveName(autosaveName)
+        applyTallerDefaultOnce(window)
         window.delegate = self
         installKeyMonitor(for: window)
         return window
+    }
+
+    /// Once after the update that made the window 740 tall: a remembered size that is still the
+    /// old default, exactly 640 × 660, was never chosen by the user and takes the new one. Any
+    /// other remembered size is the user's and stays, then and later.
+    private func applyTallerDefaultOnce(_ window: NSWindow) {
+        guard !defaults.bool(forKey: Self.tallerDefaultKey) else { return }
+        defaults.set(true, forKey: Self.tallerDefaultKey)
+        let content = window.contentRect(forFrameRect: window.frame).size
+        if content == Self.previousContentSize { window.setContentSize(Self.contentSize) }
     }
 
     /// The keys `PlanCheckKeyRule` names, for this window and its sheet only.

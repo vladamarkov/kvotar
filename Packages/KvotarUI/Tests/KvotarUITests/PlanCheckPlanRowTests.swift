@@ -114,11 +114,12 @@ final class PlanCheckPlanRowTests: XCTestCase {
         XCTAssertEqual(noPlan.accessibilityValue, "Keep your plan, Codex")
     }
 
-    /// Without advice, the plan alone on one line, still the button, and no badge: set aside, the
-    /// first 24 hours, expired, or no plan check at all.
+    /// Without advice, the plan alone on one line, still the button, and no badge: the first 24
+    /// hours, expired, or no plan check at all. A `Not now` an older build stored is no such case:
+    /// the row carries the recommendation.
     func testWithoutAdvice() throws {
-        XCTAssertNil(try line("set-aside"), "set aside")
-        XCTAssertNil(try panel("set-aside").popoverReason, "set aside")
+        XCTAssertEqual(try line("old-not-now")?.text, "Keep Plus for now", "an old Not now")
+        XCTAssertNil(try panel("old-not-now").popoverReason, "Keep: no reason line")
         // An account first read 12 hours ago.
         typealias F = PlanCheckFixtures
         let table = try PlanCheckTestTable.load()

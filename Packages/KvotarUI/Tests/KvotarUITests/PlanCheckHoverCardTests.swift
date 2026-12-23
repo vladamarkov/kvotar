@@ -79,9 +79,7 @@ final class PlanCheckHoverCardTests: XCTestCase {
     /// Every card's words come from the display model, say something, and use no polling word.
     func testEveryCardIsInTheDisplayModel() throws {
         let table = try PlanCheckTestTable.load()
-        XCTAssertEqual(PlanCheckDisplay.Cards.hideSuggestion,
-                       "Hides this suggestion for 30 days, or until Kvotar’s conclusion changes.")
-        var texts = [PlanCheckDisplay.Cards.hideSuggestion, PlanCheckDisplay.Cards.comparePlans,
+        var texts = [PlanCheckDisplay.Cards.comparePlans,
                      PlanCheckDisplay.Cards.writeToAdmin, PlanCheckDisplay.Cards.assumed]
         var kinds = Set<String>()
         for name in PlanCheckFixtures.names {

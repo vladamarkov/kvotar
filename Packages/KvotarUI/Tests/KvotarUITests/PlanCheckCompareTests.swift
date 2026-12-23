@@ -105,11 +105,17 @@ final class PlanCheckCompareTests: XCTestCase {
     }
 
     /// The main advice for the same histories (decision rule 3): 14% and exactly 16% suggest the
-    /// cheaper plan with the estimate said; 22% and 16.01% keep the plan, the option left here.
+    /// cheaper plan with the estimate said; 22% and 16.01% keep the plan, the option left here:
+    /// under that Keep heading the tab offers Compare plans alone.
     func testTheMainAdviceFollowsDecisionRuleThree() throws {
         for (weekly, keep) in [(14.0, false), (16, false), (16.01, true), (22, true)] {
-            let p = try Self.max(weekly: { _ in weekly }, five: 12).panel
-            guard case .shown(let s) = p.advice else { return XCTFail("\(weekly): \(p.advice)") }
+            let f = try Self.max(weekly: { _ in weekly }, five: 12)
+            let p = f.panel
+            if keep {
+                XCTAssertEqual(p.advice, .none, "\(weekly)")
+                XCTAssertEqual(p.compare, PlanCheckDisplay.comparePlans, "\(weekly)")
+            } else if case .shown = p.advice {} else { XCTFail("\(weekly): \(p.advice)") }
+            let s = try XCTUnwrap(PlanCheckTestTable.suggestion(f.result, context: f.context), "\(weekly)")
             XCTAssertEqual(s.opens, .comparison)
             XCTAssertEqual(s.title, keep ? "Keep Max for now." : "Consider Pro if it includes the features you use.", "\(weekly)")
             XCTAssertEqual(s.line, keep ? "Your readings don’t establish 20% spare capacity on every limit of Pro."
@@ -162,25 +168,25 @@ final class PlanCheckCompareTests: XCTestCase {
         let s = sheet(try Self.max(weekly: { _ in 14 }, five: 12), Self.ultra)
         XCTAssertEqual(s.price, "$100 more per month")
         XCTAssertEqual(s.summaryTitle, "Ultra looks larger than you need.")
-        // c6-2: the difference is said once, by the price beside the selection; the estimate and
-        // the verified-account condition are pinned with the verdict.
+        // c6-2: the difference is said once, by the price beside the selection. Item 58: one line
+        // under the title, the estimate and the verified-account condition under Details.
         XCTAssertEqual(s.summary, [
             "Even your busiest week, the week to Mar 15, would use about 7% of it. Your current plan already covered every week shown.",
             "Estimated: Ultra has about twice Max’s weekly allowance, worked out from two published figures.",
             "Ultra has no 5-hour limit for a verified account.",
         ])
-        XCTAssertEqual(s.pinned, [
+        XCTAssertEqual(s.lead,
+            "Even your busiest week, the week to Mar 15, would use about 7% of it. Your current plan already covered every week shown.")
+        XCTAssertEqual(s.details, [
             "Estimated: Ultra has about twice Max’s weekly allowance, worked out from two published figures.",
             "Ultra has no 5-hour limit for a verified account.",
-        ])
-        XCTAssertEqual(s.details, [
-            "Even your busiest week, the week to Mar 15, would use about 7% of it. Your current plan already covered every week shown.",
         ])
         XCTAssertEqual(try rows(s, "Weekly").first?.notes, ["Estimated"])
         let five = try XCTUnwrap(s.limits.first { $0.name == "5-hour" })
         XCTAssertEqual(five.note, "Ultra has no 5-hour limit for a verified account.")
         XCTAssertEqual(five.rows.first?.spoken, "Week to Mar 15: not projected.")
-        XCTAssertNil(five.rows.first?.fraction)
+        XCTAssertNil(five.rows.first?.fill)
+        XCTAssertNil(five.rows.first?.track)
     }
 
     // MARK: Model limits, gaps and caps
@@ -194,9 +200,9 @@ final class PlanCheckCompareTests: XCTestCase {
         XCTAssertNil(fable.note)
         XCTAssertEqual(fable.rows.map(\.value), ["15%", "15%", "15%", "15%"])
         XCTAssertTrue(fable.rows.allSatisfy { $0.notes.contains("Estimated") }, "\(fable.rows.map(\.notes))")
-        XCTAssertTrue(s.pinned.contains(
+        XCTAssertTrue(s.details.contains(
             "Estimated: Ultra has about twice Max’s weekly allowance and twice Max’s Fable weekly allowance, worked out from two published figures."),
-            s.pinned.description)
+            s.details.description)
     }
 
     /// A model limit no ratio projects keeps its weeks and says why; a custom share applies to it.
@@ -223,7 +229,9 @@ final class PlanCheckCompareTests: XCTestCase {
         XCTAssertFalse(s.summary.contains("In 2 weeks a limit was full on your plan, so use beyond it isn’t known."),
                        "too small on a recorded minimum: caps can't reverse it (ruling 18a)")
         let current = sheet(try PlanCheckTestTable.fixture("max"), nil)
-        XCTAssertEqual(current.summaryTitle, "Kvotar can’t tell whether this would be enough.")
+        // Item 58: "can't tell" leads with the figure, then the cause on its own limit.
+        XCTAssertEqual(current.summaryTitle, "Weekly use on Max, week to Mar 15: at least 100%.")
+        XCTAssertEqual(current.lead, "Your weekly limit was full in 2 weeks, so actual demand is unknown.")
         XCTAssertEqual(try rows(current, "Weekly").first?.spoken, "Week to Mar 15: at least 100%, full on your plan.",
                        "a bound is never called exactly full")
     }
@@ -233,7 +241,7 @@ final class PlanCheckCompareTests: XCTestCase {
         let s = sheet(try PlanCheckTestTable.fixture("nothing-read"), nil)
         XCTAssertEqual(s.summaryTitle, "No week in the last 8 has a reading to compare.")
         XCTAssertEqual(s.summary, ["Kvotar compares plans from completed weeks with readings, and none of these has one yet."])
-        XCTAssertTrue(s.limits.flatMap(\.rows).allSatisfy { $0.value.isEmpty && $0.fraction == nil })
+        XCTAssertTrue(s.limits.flatMap(\.rows).allSatisfy { $0.value.isEmpty && $0.fill == nil && $0.track == nil })
         XCTAssertEqual(s.account, "Codex")
     }
 
@@ -293,7 +301,9 @@ final class PlanCheckCompareTests: XCTestCase {
     /// also a week whose most is unknown.
     func testAFullWeekIsSaidOnce() throws {
         let s = sheet(try PlanCheckTestTable.fixture("max"), .custom(percent: 200))
-        XCTAssertTrue(s.summary.contains("In 2 weeks a limit was full on your plan, so use beyond it isn’t known."), "\(s.summary)")
+        // Item 58: the cause line under the title says it, on its limit; Details doesn't repeat it.
+        XCTAssertEqual(s.lead, "Your weekly limit was full in 2 weeks, so actual demand is unknown.")
+        XCTAssertFalse(s.details.contains { $0.contains("full on your plan") }, "\(s.details)")
         XCTAssertFalse(s.summary.contains { $0.hasPrefix("For 2 weeks") || $0.hasPrefix("2 weeks were only partly") }, "\(s.summary)")
     }
 
@@ -314,8 +324,8 @@ final class PlanCheckCompareTests: XCTestCase {
         XCTAssertEqual(saved.value, "≥97%", "92 %, then 5 after the refill, in one window")
         XCTAssertEqual(saved.notes, ["Saved reset used"])
         XCTAssertEqual(saved.spoken, "Week to Mar 1: at least 97%, saved reset used.")
-        XCTAssertTrue(s.summary.contains("In 1 week a limit was full on your plan, so use beyond it isn’t known."), "\(s.summary)")
-        XCTAssertTrue(s.summary.contains("In 1 week a saved reset kept the limit open, so how much more you’d have used isn’t known."), "\(s.summary)")
+        XCTAssertEqual(s.lead, "Your weekly limit was full in 1 week, so actual demand is unknown.")
+        XCTAssertTrue(s.details.contains("In 1 week a saved reset kept the limit open, so how much more you’d have used isn’t known."), "\(s.details)")
     }
 
     /// Final review gap: one partial reading at 1% against 200% is "≥0.5%", never "≥<1%".
@@ -357,7 +367,7 @@ final class PlanCheckCompareTests: XCTestCase {
                       "\(s.summary)")
         s = sheet(try Self.max(weekly: open(100, 0, 5)), .custom(percent: 150))
         XCTAssertFalse(s.summary.contains { $0.contains("already full") }, "\(s.summary)")
-        XCTAssertTrue(s.summary.contains("Your weekly limit already reached 100% this week."), "\(s.summary)")
+        XCTAssertEqual(s.lead, "Your weekly limit already reached 100% this week, so actual demand is unknown.")
     }
 
     /// Final review 2, Must 3: eight Pro weeks at 10% and one 5-hour reading, on day 58. Only the
@@ -396,8 +406,10 @@ final class PlanCheckCompareTests: XCTestCase {
         let row = try XCTUnwrap(s.limits.flatMap(\.rows).first { $0.label == "Week to Feb 10" }, "\(s.limits)")
         XCTAssertEqual(row.value, "≥0.05%")
         XCTAssertTrue(row.spoken.contains("at least 0.05%"), row.spoken)
-        XCTAssertFalse(s.summary.contains { $0.contains("<0.1%") || $0.contains("at least 0.1%") }, "\(s.summary)")
-        XCTAssertTrue(s.summary.contains { $0.contains("at least 0.05%") }, "\(s.summary)")
+        let said = [s.summaryTitle] + s.summary
+        XCTAssertFalse(said.contains { $0.contains("<0.1%") || $0.contains("at least 0.1%") }, "\(said)")
+        XCTAssertEqual(s.summaryTitle, "Monthly use at 200% of your allowance, week to Feb 10: at least 0.05%.")
+        XCTAssertEqual(s.lead, "Use beyond what Kvotar recorded isn’t known.")
     }
 
     /// Start review gap 2: where the ratio is stated, a switch that can't be checked gives the
@@ -420,11 +432,316 @@ final class PlanCheckCompareTests: XCTestCase {
                 texts += [s.title, s.account, s.value, s.caption, s.selected, s.sliderSpoken, s.sliderValueSpoken,
                           s.summaryTitle, s.rowsTitle, s.rangeSpoken, s.done] + s.summary + s.foot
                 texts += s.marks.map(\.spoken) + s.ranges.map(\.label) + [s.price, s.assumes, s.priceLink].compactMap { $0 }
+                texts += [s.lead, s.hint, s.smallerEnd, s.largerEnd, s.detailsLabel, s.hideDetailsLabel].compactMap { $0 }
+                texts += s.details + s.legend
                 texts += s.limits.flatMap { [$0.name] + [$0.note].compactMap { $0 } + $0.rows.flatMap { [$0.label, $0.spoken] + $0.notes } }
             }
         }
+        // Item 58: the Codex neighbour labels and their hint.
+        for codex in [try PlanCheckTestTable.fixture("five-hour-you-pay"), try PlanCheckTestTable.fixture("company-paid")] {
+            let s = sheet(codex, nil)
+            texts += [s.hint, s.smallerEnd, s.largerEnd].compactMap { $0 }
+        }
         XCTAssertGreaterThan(texts.count, 300)
         for text in texts { XCTAssertNil(UserCopyRules.pollingWord(in: text), text) }
+    }
+
+    // MARK: Item 58: the verdict, the bars, Codex labels
+
+    /// Fable full in two weeks on Max, the weekly limit in another: compared with Ultra, demand
+    /// is unknown. The title leads with Fable's figure, the line under it names each limit with
+    /// its own count, Fable's rows come first, the rest keep their order, and Details holds every
+    /// other fact once.
+    func testCantTellLeadsWithTheFigure() throws {
+        let day = 86_400.0
+        let f = try Self.max(weekly: { t in (51 * day..<52 * day).contains(t) ? 100 : 14 }, five: 12, fable: { t in
+            switch t {
+            case 40 * day..<41 * day, 54 * day..<55 * day: return 100
+            default: return 30
+            }
+        })
+        let s = sheet(f, Self.ultra)
+        // The weekly limit decides (its week is the latest at the top figure): its figure and its
+        // count first, then Fable's own; the account's rows keep their order.
+        XCTAssertEqual(s.summaryTitle, "Estimated weekly use on Ultra, week to Mar 8: at least 50%.")
+        XCTAssertEqual(s.lead, "Your weekly limit was full in 1 week and Fable hit its limit in 2 weeks, so actual demand is unknown.")
+        XCTAssertEqual(s.limits.map(\.name), ["Weekly", "5-hour", "Fable weekly"])
+        XCTAssertFalse(s.details.contains { $0.contains("full on your plan") }, "the lead said it: \(s.details)")
+        XCTAssertEqual(Set(s.details).count, s.details.count, "each once")
+        XCTAssertFalse(s.details.contains { $0 == s.lead })
+        XCTAssertTrue(s.details.contains { $0.hasPrefix("Estimated: Ultra has about twice") }, "\(s.details)")
+        // Fable alone: the cause names it with its own count, never the total.
+        let fableOnly = try Self.max(weekly: { _ in 14 }, five: 12, fable: { t in
+            (40 * day..<41 * day).contains(t) || (54 * day..<55 * day).contains(t) ? 100 : 30
+        })
+        let fable = sheet(fableOnly, Self.ultra)
+        XCTAssertEqual(fable.summaryTitle, "Estimated Fable use on Ultra, week to Mar 15: at least 50%.")
+        XCTAssertEqual(fable.lead, "Fable hit its limit in 2 weeks, so actual demand is unknown.")
+        XCTAssertEqual(fableOnly.result.compare(target: Self.ultra, range: .eight, table: fableOnly.panel.plans.table).deciding?.model, "Fable")
+        XCTAssertEqual(fable.limits.map(\.name), ["Fable weekly", "Weekly", "5-hour"], "the deciding model first")
+        // The current plan selected: no estimate, the plan's own name.
+        XCTAssertEqual(sheet(fableOnly, nil).summaryTitle, "Fable use on Max, week to Mar 15: at least 100%.")
+    }
+
+    /// The assumption stays outside Details; Details holds the rest once.
+    func testTheAssumptionIsOutsideDetails() throws {
+        let s = sheet(try PlanCheckTestTable.fixture("claude-max-model"), nil)
+        let assumes = try XCTUnwrap(s.assumes)
+        XCTAssertFalse(s.details.contains(assumes))
+        XCTAssertFalse(s.summary.contains(assumes))
+        XCTAssertEqual(s.detailsLabel, "Details ›")
+        XCTAssertEqual(s.hideDetailsLabel, "Hide details")
+        XCTAssertEqual(Set(s.details).count, s.details.count)
+        XCTAssertEqual(Set(s.summary), Set([s.lead].compactMap { $0 } + s.details))
+    }
+
+    /// A8: a week's fill is its recorded use on one fixed rail, the same whatever the target;
+    /// the track is the selected allowance on the same rail; use past it is over.
+    func testTheFillStaysAndTheTrackMoves() throws {
+        let f = try Self.max(weekly: { _ in 14 }, five: 12, fable: { _ in 30 })
+        let targets: [PlanComparison.Target?] = [nil, .custom(percent: 140), .custom(percent: 200), Self.pro,
+                                                  Self.ultra, .custom(percent: 5)]
+        let sheets = targets.map { sheet(f, $0) }
+        let rail = 200.0
+        for (target, s) in zip(targets, sheets) {
+            let weekly = try XCTUnwrap(try rows(s, "Weekly").first)
+            XCTAssertEqual(try XCTUnwrap(weekly.fill), 14 / rail, accuracy: 1e-9, "\(String(describing: target))")
+            let percent: Double = { switch target {
+            case nil: return 100
+            case .custom(let p)?: return p
+            case .plan(let id)?: return id == "claude-pro" ? 20 : 200
+            } }()
+            XCTAssertEqual(try XCTUnwrap(weekly.track), percent / rail, accuracy: 1e-9, "\(String(describing: target))")
+            XCTAssertEqual(weekly.over, 14 > percent, "\(String(describing: target))")
+            // The model row keeps its fill where it is projected, and has no bar where it isn't.
+            let fable = try XCTUnwrap(try rows(s, "Fable weekly").first)
+            if target == Self.pro { XCTAssertNil(fable.fill); XCTAssertNil(fable.track) }
+            else { XCTAssertEqual(try XCTUnwrap(fable.fill), 30 / rail, accuracy: 1e-9) }
+            for row in s.limits.flatMap(\.rows) {
+                XCTAssertLessThanOrEqual(row.fill ?? 0, 1, "on the rail")
+                XCTAssertLessThanOrEqual(row.track ?? 0, 1, "on the rail")
+            }
+        }
+        // Ultra's Fable allowance is twice Max's: its track ends at 200% of today's.
+        XCTAssertEqual(try XCTUnwrap(try rows(sheets[4], "Fable weekly").first?.track), 1, accuracy: 1e-9)
+        // Exactly full, just over, zero, a gap.
+        let at14 = try XCTUnwrap(try rows(sheet(f, .custom(percent: 14)), "Weekly").first)
+        XCTAssertTrue(at14.full)
+        XCTAssertFalse(at14.over)
+        XCTAssertEqual(at14.fill, at14.track)
+        let at13 = try XCTUnwrap(try rows(sheet(f, .custom(percent: 13)), "Weekly").first)
+        XCTAssertTrue(at13.over)
+        XCTAssertGreaterThan(try XCTUnwrap(at13.fill), try XCTUnwrap(at13.track))
+        let zero = try XCTUnwrap(try rows(sheet(try Self.max(weekly: { _ in 0 }, five: 0), nil), "Weekly").first)
+        XCTAssertEqual(zero.fill, 0, "no minimum length")
+        let gap = try XCTUnwrap(try rows(sheet(try PlanCheckTestTable.fixture("claude-max-model"), nil), "Weekly").last)
+        XCTAssertNil(gap.fill)
+        XCTAssertNil(gap.track)
+    }
+
+    /// A8, review 1 finding 7: a Fable week at 300% of today's allowance (three refills) widens
+    /// the rail to 300% for every target, Pro included, where Fable has no bar: the weekly row
+    /// stays at 14/300 and each track is its allowance over 300; the Fable row runs past its track.
+    func testABusyModelWeekWidensTheRailForEveryTarget() throws {
+        let day = 86_400.0
+        let f = try Self.max(weekly: { _ in 14 }, five: 12, fable: { t in
+            switch t {
+            case 52 * day..<53 * day, 53.5 * day..<55 * day, 55.5 * day..<58.5 * day: return 100
+            case 53 * day..<53.5 * day, 55 * day..<55.5 * day: return 0
+            default: return 10
+            }
+        })
+        let rail = 300.0
+        let targets: [(PlanComparison.Target?, Double)] = [(nil, 100), (Self.pro, 20), (Self.ultra, 200), (.custom(percent: 50), 50)]
+        for (target, allowance) in targets {
+            let s = sheet(f, target)
+            let label = String(describing: target)
+            let weekly = try XCTUnwrap(try rows(s, "Weekly").first)
+            XCTAssertEqual(try XCTUnwrap(weekly.fill), 14 / rail, accuracy: 1e-9, label)
+            XCTAssertEqual(try XCTUnwrap(weekly.track), allowance / rail, accuracy: 1e-9, label)
+            XCTAssertFalse(weekly.over, label)
+            let fable = try XCTUnwrap(try rows(s, "Fable weekly").first)
+            if target == Self.pro {
+                XCTAssertNil(fable.fill, "no Fable ratio to Pro: no bar")
+                continue
+            }
+            XCTAssertEqual(try XCTUnwrap(fable.fill), 1, accuracy: 1e-9, "300% fills the widened rail: \(label)")
+            XCTAssertTrue(fable.over, label)
+            XCTAssertEqual(try XCTUnwrap(fable.track), (target == Self.ultra ? 200 : allowance) / rail, accuracy: 1e-9, label)
+        }
+        XCTAssertEqual(try rows(sheet(f, nil), "Fable weekly").first?.value, "≥300%")
+    }
+
+    /// Claude Pro: the scale reaches the largest named plan (Ultra, 1000%), and the rail with it.
+    func testProReachesTheLargestMark() throws {
+        let f = try Self.max(weekly: { _ in 40 }, five: 12, credential: "pro")
+        let s = sheet(f, nil)
+        XCTAssertEqual(s.maximum, try XCTUnwrap(s.marks.map(\.percent).max()).rounded(.up))
+        XCTAssertGreaterThan(s.maximum, 200, "\(s.marks.map(\.percent))")
+        let row = try XCTUnwrap(try rows(s, "Weekly").first)
+        XCTAssertEqual(try XCTUnwrap(row.fill), 40 / s.maximum, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(row.track), 100 / s.maximum, accuracy: 1e-9)
+        // M3: 5% on the wide rail is 5 ÷ the rail's maximum, however short.
+        let five = sheet(f, .custom(percent: 5))
+        XCTAssertEqual(try XCTUnwrap(try rows(five, "Weekly").first?.track), 5 / s.maximum, accuracy: 1e-9)
+        XCTAssertTrue(try XCTUnwrap(try rows(five, "Weekly").first?.over))
+        let top = sheet(f, .custom(percent: s.maximum))
+        XCTAssertEqual(try XCTUnwrap(try rows(top, "Weekly").first?.track), 1, accuracy: 1e-9, "the track's end at the slider's")
+    }
+
+    // MARK: Codex
+
+    /// Codex readings every 4 hours for `weeks` weeks on `plan`; `lastPlan` read in the last day
+    /// (a change, pending); `disputed` read in the same hour as the last reading (contested).
+    private func codex(plan: String?, state: PlanCheckState = .init(), weeks: Int = 3,
+                       lastPlan: String? = nil, disputed: String? = nil) throws -> PlanCheckFixtures.Fixture {
+        typealias F = PlanCheckFixtures
+        let table = try PlanCheckTestTable.load()
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        let end = Double(weeks) * 7 * F.day
+        var t = 0.0
+        while t < end {
+            let due = (t / (7 * F.day)).rounded(.down) * 7 * F.day + 7 * F.day
+            let word = t > end - F.day ? (lastPlan ?? plan) : plan
+            r.write(r.codex(five: F.L(4, t + 5 * F.hour), weekly: F.L(30, due), plan: word, at: t), at: t)
+            t += 4 * F.hour
+        }
+        if let disputed {
+            let last = t - 4 * F.hour + 60
+            let due = (last / (7 * F.day)).rounded(.down) * 7 * F.day + 7 * F.day
+            r.write(r.codex(five: F.L(4, last + 5 * F.hour), weekly: F.L(30, due), plan: disputed, at: last), at: last)
+        }
+        let result = r.evaluate(asOf: end, table: table, state: state)
+        return .init(name: "codex", result: result, context: .init(email: nil, table: table, now: F.base + end))
+    }
+
+    /// A9, R8: the neighbouring plans are plain labels under the slider's ends only on a
+    /// settled, single plan row (the payer switch: testAPayerSwitchKeepsTheNamesAndDropsThePrices).
+    func testCodexNeighboursOnlyOnASettledPlan() throws {
+        let pro100 = sheet(try codex(plan: "prolite"), nil)
+        XCTAssertEqual(pro100.smallerEnd, "Smaller: Plus · $20/mo")
+        XCTAssertEqual(pro100.largerEnd, "Larger: Pro 200 · $200/mo")
+        XCTAssertEqual(pro100.hint, "Drag to try a different allowance. Kvotar doesn’t know how much usage Plus or Pro 200 include, so they have no place on the scale.")
+        XCTAssertEqual(pro100.marks.map(\.name), ["Pro 100"], "no mark added")
+        let free = sheet(try codex(plan: "free"), nil)
+        XCTAssertNil(free.smallerEnd)
+        XCTAssertEqual(free.largerEnd, "Larger: Go · $8/mo")
+        XCTAssertEqual(free.hint, "Drag to try a different allowance. Kvotar doesn’t know how much usage Go includes, so it has no place on the scale.")
+        // The Business seat: smaller unknown, the larger only on a confirmed seat.
+        let business = sheet(try codex(plan: "team"), nil)
+        XCTAssertNil(business.smallerEnd)
+        XCTAssertNil(business.largerEnd)
+        XCTAssertEqual(business.hint, "Drag to try a different allowance. Plan sizes aren’t verified.")
+        // No plan read: nothing to name.
+        let unknown = try codex(plan: nil)
+        XCTAssertNil(unknown.result.plan.row)
+        XCTAssertNil(sheet(unknown, nil).smallerEnd)
+        XCTAssertNil(sheet(unknown, nil).largerEnd)
+        // Two plans read at once: contested, nothing named.
+        let both = try codex(plan: "plus", disputed: "prolite")
+        XCTAssertNotNil(both.result.plan.contested, "\(both.result.plan)")
+        XCTAssertNil(sheet(both, nil).smallerEnd)
+        XCTAssertNil(sheet(both, nil).largerEnd)
+        // A plan that just changed: pending, nothing named.
+        let changing = try codex(plan: "plus", lastPlan: "prolite")
+        XCTAssertTrue(changing.result.plan.pending != nil || changing.result.plan.contested != nil, "\(changing.result.plan)")
+        XCTAssertNil(sheet(changing, nil).smallerEnd)
+        XCTAssertNil(sheet(changing, nil).largerEnd)
+    }
+
+    /// M4, review 1 G4, review 2: on one Pro 100 account, open in the window, clicking the payer
+    /// to the company and back keeps both neighbours' names and drops, then restores, their
+    /// prices, in the click's own frame and after the save and read.
+    @MainActor
+    func testAPayerSwitchKeepsTheNamesAndDropsThePrices() async throws {
+        typealias F = PlanCheckFixtures
+        let developer = try codex(plan: "prolite")
+        let company = try codex(plan: "prolite", state: .init(payer: .init(.company, at: 0)))
+        @MainActor final class Saved { var payer: PlanTable.Payer? }
+        let saved = Saved()
+        let panels: [PlanTable.Payer: PlanCheckPanel] = [.developer: developer.panel, .company: company.panel]
+        let vm = PlanCheckViewModel(
+            tools: [.codex], selected: .codex,
+            load: { _, _ in
+                let payer = await saved.payer ?? .developer
+                return .panels(panels[payer]!, byPayer: panels.filter { $0.key != payer })
+            },
+            save: { _, _, choice in
+                if case .payer(let p) = choice { await MainActor.run { saved.payer = p } }
+            },
+            copy: { _ in true }, clock: .fixed(developer.context.now))
+        vm.accountChanged(.codex, to: F.codexKey)
+        await vm.idle(.codex)
+        vm.select(.codex)
+        vm.open(.comparison)
+        func ends() -> [String?] { [vm.compareSheet?.smallerEnd, vm.compareSheet?.largerEnd] }
+        XCTAssertEqual(ends(), ["Smaller: Plus · $20/mo", "Larger: Pro 200 · $200/mo"])
+        vm.clickPayer(.company)
+        // No await between the click and these: the same frame, before the save or a read.
+        XCTAssertEqual(vm.compareSheet?.smallerEnd, "Smaller: Plus", "at once")
+        XCTAssertEqual(vm.compareSheet?.largerEnd, "Larger: Pro 200", "at once")
+        XCTAssertNil(saved.payer, "not saved yet")
+        for _ in 0..<1_000 where saved.payer != .company { await Task.yield() }
+        await vm.idle(.codex)
+        XCTAssertEqual(saved.payer, .company)
+        XCTAssertEqual(vm.sheet, .comparison, "Compare plans stays open")
+        XCTAssertEqual(ends(), ["Smaller: Plus", "Larger: Pro 200"], "after the read")
+        XCTAssertEqual(vm.compareSheet?.hint, "Drag to try a different allowance. Kvotar doesn’t know how much usage Plus or Pro 200 include, so they have no place on the scale.")
+        vm.clickPayer(.developer)
+        XCTAssertEqual(vm.compareSheet?.smallerEnd, "Smaller: Plus · $20/mo", "at once")
+        XCTAssertEqual(vm.compareSheet?.largerEnd, "Larger: Pro 200 · $200/mo", "at once")
+        for _ in 0..<1_000 where saved.payer != .developer { await Task.yield() }
+        await vm.idle(.codex)
+        XCTAssertEqual(saved.payer, .developer)
+        XCTAssertEqual(ends(), ["Smaller: Plus · $20/mo", "Larger: Pro 200 · $200/mo"])
+    }
+
+    /// R8: rows whose windows end on one day are told apart by their ranges, with the time where
+    /// two meet on that day; the same words in the visible row, the spoken row and the verdict.
+    /// The no-reading count is of the rows shown.
+    func testCodexWindowsEndingOnOneDayAreLabelledByRange() throws {
+        typealias F = PlanCheckFixtures
+        let (d, h) = (F.day, F.hour)
+        let table = try PlanCheckTestTable.load()
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        func window(from: TimeInterval, due: TimeInterval, end: TimeInterval?, to: TimeInterval = 0, weekly: Double) {
+            var t = from
+            let last = end.map { $0 - 2 * h } ?? to
+            while t <= last {
+                let late = end.map { t >= $0 - d } ?? false
+                r.write(r.codex(five: F.L(4, t + 5 * h), weekly: F.L(late ? weekly : min(weekly, 10), due), at: t), at: t)
+                t += 4 * h
+            }
+        }
+        window(from: 25 * d, due: 32 * d, end: 32 * d, weekly: 20)
+        window(from: 32 * d, due: 39 * d, end: 36 * d, weekly: 94)
+        window(from: 36 * d, due: 43 * d, end: 41 * d, weekly: 97)
+        window(from: 41 * d, due: 48 * d, end: 41 * d + 8 * h, weekly: 97)
+        window(from: 41 * d + 8 * h, due: 48 * d + 8 * h, end: nil, to: 47 * d, weekly: 20)
+        let f = PlanCheckFixtures.Fixture(name: "same-day", result: r.evaluate(asOf: 47 * d, table: table),
+                                          context: .init(email: nil, table: table, now: F.base + 47 * d))
+        let s = sheet(f, nil)
+        let weekly = try rows(s, "Weekly")
+        let labels = weekly.map(\.label)
+        XCTAssertEqual(Set(labels).count, labels.count, "\(labels)")
+        let ranged = labels.filter { !$0.hasPrefix("Week to ") }
+        XCTAssertEqual(ranged.count, 2, "the two windows that end on one day: \(labels)")
+        XCTAssertTrue(ranged.allSatisfy { $0.contains(" – ") && ($0.contains("am") || $0.contains("pm")) }, "\(ranged)")
+        XCTAssertTrue(s.rangeLabels)
+        for row in weekly { XCTAssertTrue(row.spoken.hasPrefix(row.label + ":"), row.spoken) }
+        // At 90% a same-day window decides: the verdict names it by its row's words and counts
+        // the rows shown, as windows.
+        let decided = sheet(f, .custom(percent: 90))
+        let decidedRows = try rows(decided, "Weekly")
+        XCTAssertEqual(decided.summaryTitle, "This allowance looks too small.")
+        let shown = decidedRows.filter { $0.fill != nil }.count
+        let over = decidedRows.filter(\.over).count
+        XCTAssertLessThan(shown, 8, "a short denominator")
+        XCTAssertGreaterThan(over, 0)
+        let leads = ranged.compactMap { label in decidedRows.first { $0.label == label }.map { row in
+            "Your weekly use would have been over it in \(over) of \(shown) windows. The busiest was the window \(label), at \(row.value)."
+        } }
+        XCTAssertTrue(leads.contains(decided.lead ?? ""), "\(decided.lead ?? "-") not one of \(leads)")
     }
 }
 

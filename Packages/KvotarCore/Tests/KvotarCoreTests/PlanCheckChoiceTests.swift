@@ -13,20 +13,18 @@ final class PlanCheckChoiceTests: PlanCheckRuleTestCase {
         try await reader.save(.shared(true), tool: .codex, account: codexKey, asOf: at)
         try await reader.save(.price(amount: "18", currency: "USD", rows: ["codex-plus"], word: "plus"),
                               tool: .codex, account: codexKey, asOf: at)
-        try await reader.save(.notNow(conclusion: "rule_4", stopRunID: 7), tool: .codex, account: codexKey,
-                              asOf: at)
+        try await reader.save(.closeLine(stopRunID: 7), tool: .codex, account: codexKey, asOf: at)
         var stored = try await store.readPlanCheckState(tool: .codex, account: codexKey)
         XCTAssertEqual(stored.payer, .init(.company, at: t))
         XCTAssertEqual(stored.shared, .init(true, at: t))
         XCTAssertEqual(stored.enteredPrice, .init(amount: "18", currency: "USD", rows: ["codex-plus"],
                                                   word: "plus", at: t))
-        XCTAssertEqual(stored.notNow, .init(conclusion: "rule_4", stopRunID: 7, at: t))
+        XCTAssertEqual(stored.lineClosed, .init(stopRunID: 7, at: t))
 
-        try await reader.save(.undoNotNow, tool: .codex, account: codexKey, asOf: at)
         try await reader.save(.clearPrice, tool: .codex, account: codexKey, asOf: at)
         stored = try await store.readPlanCheckState(tool: .codex, account: codexKey)
-        XCTAssertNil(stored.notNow)
         XCTAssertNil(stored.enteredPrice)
+        XCTAssertEqual(stored.lineClosed, .init(stopRunID: 7, at: t))
         XCTAssertEqual(stored.payer?.value, .company, "the other choices stay")
     }
 
@@ -66,6 +64,51 @@ final class PlanCheckChoiceTests: PlanCheckRuleTestCase {
 }
 
 extension PlanCheckChoiceTests {
+    /// A value saved before "Hide this suggestion" was removed, with an active `notNow`: a read
+    /// alone writes nothing, and the next real choice drops the old key and keeps every other
+    /// part as it was, the edited one aside.
+    func testAnOldNotNowKeyGoesAtTheNextSave() async throws {
+        try await history(to: end)
+        try await flush()
+        let t = time(end) - 60
+        let key = SQLiteStore.planCheckKey(tool: .codex, account: codexKey)
+        let rest = """
+            "adjustments":{"at":\(t),"ended":false,"value":["waited_for_reset"]},\
+            "answer":{"at":\(t),"ended":false,"value":"a_few_times"},\
+            "enteredPrice":{"amount":"18","at":\(t),"currency":"USD","rows":["codex-plus"],"word":"plus"},\
+            "lineClosed":{"at":\(t),"ended":false,"stopRunID":31},\
+            "payer":{"at":\(t),"ended":false,"value":"developer"},\
+            "resetAnswers":[{"at":\(t),"before":\(t - 900),"ended":false,"limit":"weekly","resetAt":\(t - 600),"value":"denied"}],\
+            "shared":{"at":\(t),"ended":false,"value":false}
+            """
+        let old = #"{"notNow":{"at":\#(t),"conclusion":"rule_3","ended":false,"stopRunID":31},"# + rest + "}"
+        try await store.writeSetting(key: key, value: old)
+        let before = try PlanCheckState.decoded(old)
+        XCTAssertEqual(before, try PlanCheckState.decoded("{\(rest)}"))
+
+        var quiet = reader
+        let asked = ChoiceCounter()
+        quiet.beforeWrite = { _ = await asked.next() }
+        _ = try await quiet.read(tool: .codex, account: codexKey, asOf: date(end), calendar: utcCalendar)
+        let writes = await asked.n
+        XCTAssertEqual(writes, 0, "reading alone writes nothing")
+        let unread = try await store.readSetting(key: key)
+        XCTAssertEqual(unread, old, "the old bytes stay until an ordinary save")
+
+        try await reader.save(.shared(true), tool: .codex, account: codexKey, asOf: date(end))
+        let saved = try await store.readSetting(key: key)
+        let raw = try XCTUnwrap(saved)
+        XCTAssertFalse(raw.contains("notNow"))
+        let after = try PlanCheckState.decoded(raw)
+        var expected = before
+        expected.shared = .init(true, at: time(end))
+        XCTAssertEqual(after, expected)
+        XCTAssertEqual(after.lineClosed?.stopRunID, 31)
+        XCTAssertEqual(after.heldAdjustments, [.waitedForReset])
+        XCTAssertEqual(after.resetAnswers?.count, 1)
+    }
+
+
     /// What the developer chooses never reaches the log: not an answer, a payer, a price or the
     /// setting's key, on saves, on reads and on a refused save.
     func testChoicesAreNotLogged() async throws {
@@ -80,7 +123,7 @@ extension PlanCheckChoiceTests {
         try await reader.save(.payer(.company), tool: .codex, account: codexKey, asOf: date(end))
         try await reader.save(.price(amount: "17.25", currency: "USD", rows: ["codex-plus"], word: "plus"),
                               tool: .codex, account: codexKey, asOf: date(end))
-        try await reader.save(.notNow(conclusion: "rule_4", stopRunID: 4242), tool: .codex,
+        try await reader.save(.closeLine(stopRunID: 4242), tool: .codex,
                               account: codexKey, asOf: date(end))
         _ = try await reader.read(tool: .codex, account: codexKey, asOf: date(end), calendar: utcCalendar)
         // An unreadable stored value is logged without its text.
@@ -91,7 +134,7 @@ extension PlanCheckChoiceTests {
         Logger.currentFileWriterForTesting.drainForTesting { drained.fulfill() }
         await fulfillment(of: [drained], timeout: 5)
         let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        for word in ["often", "17.25", "company", "plan_check.", "4242", "rule_4", "synthetic"] {
+        for word in ["often", "17.25", "company", "plan_check.", "4242", "synthetic"] {
             XCTAssertFalse(text.contains(word), "\(word) reached the log")
         }
         XCTAssertTrue(text.contains("Plan check state unreadable"), "the unreadable value was logged, by name only")

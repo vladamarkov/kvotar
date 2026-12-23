@@ -359,16 +359,11 @@ final class PlanCheckSnapshots: XCTestCase {
             vm.activeTab = .codex
             vm.codexState = sparkState()
             vm.setPlanCheckLines([.codex: try line("blocked-now", .codex, codex)])
-        case "row-set-aside-claude":
-            // Set aside: no line, the row shows the plan alone.
-            vm.claudeState = claudeState(.healthy, used: 45)
-            let set = try XCTUnwrap(PlanCheckFixtures.fixture("set-aside", table: table))
-            XCTAssertNil(set.panel.line, "set aside: no line")
-            vm.setPlanCheckLines([:])
-        case "row-set-aside-codex":
+        case "row-old-not-now-codex":
+            // A `Not now` an older build stored hides nothing: the row carries the recommendation.
             vm.activeTab = .codex
             vm.codexState = sparkState()
-            vm.setPlanCheckLines([:])
+            vm.setPlanCheckLines([.codex: try line("old-not-now", .codex, codex)])
         case "no-line-footer":
             vm.claudeState = claudeState(.healthy, used: 45)
         case "loading-row":
@@ -387,7 +382,7 @@ final class PlanCheckSnapshots: XCTestCase {
                                   "row-keep-claude", "row-keep-codex", "row-keep-for-now-claude", "row-keep-for-now-codex",
                                   "row-upgrade-claude", "row-upgrade-codex", "row-downgrade-claude", "row-downgrade-codex",
                                   "row-credits-claude", "row-ask-limit-codex", "row-blocked-claude", "row-blocked-codex",
-                                  "row-set-aside-claude", "row-set-aside-codex"]
+                                  "row-old-not-now-codex"]
 
     /// Each picture with a line differs from the same popover without it, so the line is drawn;
     /// `no-line-footer` has none to take away.
@@ -426,7 +421,7 @@ final class PlanCheckSnapshots: XCTestCase {
                 let (bare, _) = try popover(name)
                 bare.setPlanCheckLines([:])
                 let without = try draw(bare, maxHeight: maxHeight, dark: dark)
-                if ["no-line-footer", "loading-row", "idle-row", "row-set-aside-claude", "row-set-aside-codex"].contains(name) {
+                if ["no-line-footer", "loading-row", "idle-row"].contains(name) {
                     XCTAssertEqual(bytes(rep), bytes(without), name)
                 } else {
                     XCTAssertNotEqual(bytes(rep), bytes(without), "\(name): the line is drawn")

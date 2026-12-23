@@ -23,7 +23,7 @@ public enum PlanCheckPreviews {
         "max-or-ultra", "max", "one-tool", "no-readings",
         "claude-max-model", "codex-two-weeks", "company-paid", "nothing-read", "first-days", "reset-question",
         "week-open",
-        "why-open", "question-open", "set-aside", "compare", "compare-own-price", "compare-max", "compare-max-ultra",
+        "why-open", "question-open", "old-not-now", "compare", "compare-own-price", "compare-max", "compare-max-ultra",
         "company-quiet", "request-neutral", "price", "request",
         "request-no-readings", "request-amount", "request-shared", "request-changed", "request-gone",
         "overview", "overview-company", "request-replace", "loading", "codex-over-allowance",
@@ -36,8 +36,8 @@ public enum PlanCheckPreviews {
         "rec-rescues", "rec-rescues-run-out", "rec-blocked-often", "rec-stopped-often", "rec-bought-credits",
         "request-work-unticked",
         // An answer never strengthens one hit, a plan the rows can't tell named nowhere on the
-        // card, Not now hiding the advice, the larger plan under Keep for now, thin evidence.
-        "rec-one-off-often", "overview-max-or-ultra", "rec-set-aside", "overview-set-aside",
+        // card, Keep for now on a limit that keeps running out, thin evidence.
+        "rec-one-off-often", "overview-max-or-ultra",
         "rec-fable-keep-for-now", "rec-window-90",
         // Ruling 29 a/b: the question before an answer and after each one, on the same record.
         "answer-none", "answer-never", "answer-once", "answer-a-few-times", "answer-often", "answer-not-sure",
@@ -47,7 +47,7 @@ public enum PlanCheckPreviews {
     static func choices(_ picture: String) -> [PlanCheckChoice] {
         switch picture {
         case "rec-upgrade", "rec-ask-seat", "rec-ask-limit": return [.answer(.often)]
-        case "rec-one-off-often", "overview-max-or-ultra", "rec-set-aside", "overview-set-aside": return [.answer(.often)]
+        case "rec-one-off-often", "overview-max-or-ultra": return [.answer(.often)]
         case "rec-credits": return [.answer(.once)]
         case "answer-never": return [.answer(.never)]
         case "answer-once": return [.answer(.once)]
@@ -68,7 +68,6 @@ public enum PlanCheckPreviews {
         case "overview", "overview-compare", "overview-details": return "claude-max-model"
         case "rec-one-off-often": return "model-once"
         case "overview-max-or-ultra": return "max-or-ultra"
-        case "rec-set-aside", "overview-set-aside": return "max"
         case "answer-none", "answer-never", "answer-once", "answer-a-few-times", "answer-often", "answer-not-sure":
             return "max"
         case "rec-fable-keep-for-now": return "fable-twice"
@@ -102,20 +101,14 @@ public enum PlanCheckPreviews {
     @MainActor
     public static func state(_ picture: String, table: PlanTable?,
                              copy: @escaping PlanCheckViewModel.Copy = { _ in true }) -> State? {
-        var fixture = fixtureName(picture).flatMap {
+        let fixture = fixtureName(picture).flatMap {
             PlanCheckFixtures.fixture($0, table: table, choices: choices(picture))
-        }
-        // Set aside with Not now on the conclusion it was drawn with.
-        if ["rec-set-aside", "overview-set-aside"].contains(picture), let f = fixture, let name = fixtureName(picture) {
-            fixture = PlanCheckFixtures.fixture(name, table: table, choices: choices(picture) + [
-                .notNow(conclusion: f.panel.conclusionKey, stopRunID: f.panel.stopRunID)])
         }
         if fixtureName(picture) != nil, fixture == nil { return nil }
         let tool = fixture?.result.tool ?? .codex
         let tools: [Tool] = picture == "one-tool" ? [tool] : [.claude, .codex]
         // The Overview's second account: the other tool's own fixture.
-        let other: PlanCheckFixtures.Fixture? = ["overview", "overview-compare", "overview-details", "overview-max-or-ultra",
-                                                 "overview-set-aside"].contains(picture)
+        let other: PlanCheckFixtures.Fixture? = ["overview", "overview-compare", "overview-details", "overview-max-or-ultra"].contains(picture)
             ? PlanCheckFixtures.fixture("codex-two-weeks", table: table)
             : picture == "overview-company" ? PlanCheckFixtures.fixture("company-paid", table: table) : nil
         let panel = fixture?.panel

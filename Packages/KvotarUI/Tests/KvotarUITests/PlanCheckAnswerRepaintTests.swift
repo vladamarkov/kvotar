@@ -588,123 +588,40 @@ final class PlanCheckAnswerRepaintTests: XCTestCase {
         return WorkAdjustment.allCases.filter(chosen.contains)
     }
 
-    /// An active Not now is handled before the action or the payer: whatever answer and payer
-    /// follow it, in either order, the row shows the plan alone and the tab the set-aside state
-    /// with Undo and the request's link where one is offered; the Undo the panel offers brings
-    /// back the advice that state has without it. An answer that changes the conclusion ends the
-    /// Not now, as another conclusion does: that state shows as it would without it.
-    func testNotNowHoldsUnderEveryAnswerAndPayer() async throws {
+    /// Every answer and payer, in either click order, on a Keep and a Consider record: the tab
+    /// reads back what the saved choices give, the popover row matches that panel's line, and
+    /// the two orders end on the same panel (restored without Hide, item 58).
+    func testEveryAnswerAndPayerReadsBackInEitherOrder() async throws {
         let table = try PlanCheckTestTable.load()
-        var checked = 0, ended = 0
+        var checked = 0
         for name in ["room-to-spare", "five-hour-you-pay"] {
             let records = Records(name, table: table)
             for answer in WorkAnswer.allCases {
                 for payer in [PlanTable.Payer.developer, .company] {
+                    var ends: [PlanCheckPanel] = []
                     for answerFirst in [true, false] {
                         let label = "\(name) \(answer) \(payer) \(answerFirst ? "answer first" : "payer first")"
                         let slow = Slow(records: records)
-                        // Both start under Keep … for now, where no dismissal is offered (ruling
-                        // 33 e) and a press saves nothing; one stored before (as Not now) still
-                        // reads, and keeps its Undo until it ends.
-                        let bare = slow.panel()
-                        XCTAssertFalse(bare.hideOffered(current: true), "\(label): \(bare.recommendation.heading)")
-                        slow.saved = [.notNow(conclusion: bare.conclusionKey, stopRunID: bare.stopRunID)]
                         let vm = await window(slow)
-                        let setAsideOn = vm.panel?.conclusionKey
-                        await vm.notNow()
-                        await vm.idle(.codex)
-                        XCTAssertEqual(slow.saved.count, 1, "\(label): nothing more to hide")
                         if answerFirst { await vm.answer(answer); await vm.setPayer(payer) }
                         else { await vm.setPayer(payer); await vm.answer(answer) }
                         await vm.idle(.codex)
-                        XCTAssertEqual(vm.panel, slow.panel(), "\(label): read back")
-                        let without = slow.records.panel(slow.saved.filter {
-                            if case .notNow = $0 { return false } else { return true }
-                        })
-                        guard without.conclusionKey == setAsideOn else {
-                            XCTAssertEqual(vm.panel?.advice, without.advice, "\(label): Not now ended")
-                            XCTAssertEqual(vm.lines[.codex]?.text, without.line?.text, "\(label): Not now ended")
-                            ended += 1
-                            continue
-                        }
-                        XCTAssertNil(vm.lines[.codex], "\(label): the row, the plan alone")
-                        XCTAssertEqual(vm.panel?.recommendation.setAside, true, label)
-                        guard case .setAside(_, let undo, let link)? = vm.panel?.advice else {
-                            XCTFail("\(label): set aside with Undo, not \(String(describing: vm.panel?.advice))")
-                            continue
-                        }
-                        XCTAssertEqual(undo, PlanCheckDisplay.undo, label)
-                        XCTAssertEqual(link, without.request == nil ? nil : PlanCheckDisplay.writeToAdmin, label)
-
-                        await vm.undoNotNow()
-                        await vm.idle(.codex)
-                        XCTAssertEqual(slow.saved.last, .undoNotNow, label)
-                        XCTAssertEqual(vm.panel?.advice, without.advice, "\(label): after Undo")
-                        XCTAssertEqual(vm.panel?.recommendation, without.recommendation, "\(label): after Undo")
-                        XCTAssertEqual(vm.lines[.codex]?.text, without.line?.text, "\(label): the row after Undo")
+                        let read = slow.panel()
+                        XCTAssertEqual(slow.fixture().result.answer, answer, "\(label): saved \(slow.saved)")
+                        XCTAssertEqual(slow.fixture().result.payer.value, payer, "\(label): saved \(slow.saved)")
+                        XCTAssertEqual(vm.panel, read, "\(label): read back")
+                        XCTAssertEqual(vm.panel?.advice, read.advice, label)
+                        XCTAssertEqual(vm.panel?.recommendation, read.recommendation, label)
+                        XCTAssertEqual(vm.lines[.codex]?.text, read.line?.text, "\(label): the popover row")
+                        ends.append(read)
                         checked += 1
                     }
+                    XCTAssertEqual(ends.first?.recommendation, ends.last?.recommendation, "\(name) \(answer) \(payer): either order")
+                    XCTAssertEqual(ends.first?.line?.text, ends.last?.line?.text, "\(name) \(answer) \(payer): either order")
                 }
             }
         }
-        XCTAssertEqual(checked + ended, 2 * WorkAnswer.allCases.count * 2 * 2)
-        XCTAssertGreaterThan(checked, ended, "most of them keep the Not now")
-    }
-
-    /// An active Not now comes before Never: the popover row stays hidden and the tab keeps the
-    /// set-aside state with its Undo; the Undo the panel offers brings Never's own Keep back.
-    func testNotNowComesBeforeNever() async throws {
-        let slow = Slow("five-hour-you-pay", table: try PlanCheckTestTable.load())
-        // Stored before ruling 33 under Keep … for now, where no link is offered now.
-        let bare = slow.fixture().panel
-        slow.saved = [.notNow(conclusion: bare.conclusionKey, stopRunID: bare.stopRunID)]
-        let vm = await window(slow)
-        guard case .setAside? = vm.panel?.advice else { return XCTFail("Not now offers Undo") }
-        await vm.answer(.never)
-        await vm.idle(.codex)
-        XCTAssertEqual(vm.panel, slow.fixture().panel, "read back")
-        XCTAssertNil(vm.lines[.codex], "the row: the plan alone")
-        XCTAssertEqual(vm.panel?.recommendation.setAside, true, "still set aside")
-        XCTAssertEqual(vm.panel?.recommendationShown(current: true), false)
-        guard case .setAside(_, let undo, _)? = vm.panel?.advice else { return XCTFail("Never keeps the Undo") }
-        XCTAssertEqual(undo, PlanCheckDisplay.undo)
-
-        // The Undo the panel offers.
-        await vm.undoNotNow()
-        await vm.idle(.codex)
-        let never = slow.fixture().panel
-        XCTAssertEqual(slow.saved.last, .undoNotNow)
-        XCTAssertNotNil(never.line)
-        XCTAssertEqual(vm.panel?.recommendation.heading, never.recommendation.heading)
-        XCTAssertTrue(vm.panel?.recommendation.heading.hasPrefix("Keep") ?? false)
-        XCTAssertEqual(vm.panel?.recommendation.setAside, false)
-        XCTAssertEqual(vm.lines[.codex]?.text, never.line?.text, "Never's Keep, in the row")
-    }
-
-    /// Hidden under `Consider upgrading`, then answered Never: the heading is Keep, where no link
-    /// is offered, and the dismissal keeps its Undo; the Undo brings Never's Keep back.
-    func testAHiddenSuggestionKeepsItsUndoUnderKeep() async throws {
-        let slow = Slow("max", table: try PlanCheckTestTable.load())
-        let vm = await window(slow, tools: [.claude], tool: .claude)
-        await vm.answer(.often)
-        await vm.idle(.claude)
-        XCTAssertEqual(vm.panel?.recommendation.heading, "Consider upgrading")
-        XCTAssertEqual(vm.panel?.hideOffered(current: true), true)
-        await vm.notNow()
-        await vm.idle(.claude)
-        guard case .setAside(let notice, let undo, _)? = vm.panel?.advice else { return XCTFail("hidden") }
-        XCTAssertEqual(notice, "Suggestion hidden.")
-        XCTAssertEqual(undo, PlanCheckDisplay.undo)
-        XCTAssertEqual(vm.panel?.hideOffered(current: true), false, "no second link while hidden")
-        await vm.answer(.never)
-        await vm.idle(.claude)
-        let keep = slow.fixture(slow.saved.filter { if case .notNow = $0 { return false } else { return true } }).panel
-        XCTAssertEqual(keep.recommendation.heading, "Keep Max")
-        guard case .setAside? = vm.panel?.advice else { return XCTFail("Keep keeps the Undo") }
-        await vm.undoNotNow()
-        await vm.idle(.claude)
-        XCTAssertEqual(vm.panel?.recommendation.heading, "Keep Max")
-        XCTAssertEqual(vm.panel?.hideOffered(current: true), false)
+        XCTAssertEqual(checked, 2 * WorkAnswer.allCases.count * 2 * 2)
     }
 
     /// A heavy record: Claude Pro read every 20 minutes for 93 days, usage credits on at a flat

@@ -1163,8 +1163,9 @@ final class PlanCheckViewModelTests: XCTestCase {
             let p = try XCTUnwrap(loads.panels[name])
             XCTAssertEqual(p.compare, "Compare plans", name)
         }
-        if case .shown(let s) = loads.panels["five-hour-you-pay"]!.advice { XCTAssertEqual(s.opens, .comparison) }
-        XCTAssertNil(loads.panels["five-hour-you-pay"]!.compare, "its suggestion's own button opens it")
+        // Under its Keep heading no suggestion owns the button: Compare plans alone.
+        XCTAssertEqual(loads.panels["five-hour-you-pay"]!.advice, .none)
+        XCTAssertEqual(loads.panels["five-hour-you-pay"]!.compare, "Compare plans")
         loads.current = "fits"
         let vm = model()
         await vm.idle(.claude)
@@ -1521,18 +1522,6 @@ final class PlanCheckViewModelTests: XCTestCase {
         loads.saveFails = true
         await vm.answer(.often)
         XCTAssertEqual(vm.notice, PlanCheckDisplay.couldNotSave)
-    }
-
-    /// Hiding saves Not now only where the link is offered (ruling 33 e); Undo always saves.
-    func testNotNowAndUndo() async throws {
-        let vm = model()
-        await vm.idle(.claude)
-        let p = try XCTUnwrap(vm.panel)
-        await vm.notNow()
-        await vm.undoNotNow()
-        let hid: [PlanCheckChoice] = p.hideOffered(current: true)
-            ? [.notNow(conclusion: p.conclusionKey, stopRunID: p.stopRunID)] : []
-        XCTAssertEqual(saved, hid + [.undoNotNow], p.recommendation.heading)
     }
 
     func testWhoPaysFlips() async {

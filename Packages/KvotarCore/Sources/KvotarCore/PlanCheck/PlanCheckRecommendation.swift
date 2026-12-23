@@ -116,10 +116,15 @@ extension PlanCheckResult {
         public let downgrade: Downgrade?
         public let credits: Credits?
         /// Credit spending measured inside the weeks judged where the larger plan wins over credits
-        /// (ruling 29 e): said with both figures under Keep … for now and Consider upgrading,
-        /// never as a claim that the larger plan would have covered it. Its `difference` may be
-        /// unknown; then only the spending is said.
+        /// (ruling 29 e): under Keep … for now the measured amount alone, as a reason line; under
+        /// Consider upgrading beside the larger plan's price difference. Never a claim that the
+        /// larger plan would have covered it.
         public var spending: Spending? = nil
+        /// Why Keep … for now wins (Q1): the final heading is Keep … for now on a limit that keeps
+        /// running out, answered Once or A few times, with no work held back, whatever note or
+        /// caution the cell gives. The follow-up's answers that got the developer through, in the
+        /// list's order; empty where none was chosen. Nil everywhere else.
+        public var gotThrough: [WorkAdjustment]? = nil
         /// The follow-up said work was postponed or AI use cut back.
         public let heldBack: [WorkAdjustment]
         /// The follow-up said credits were bought, no spending is recorded, and a larger plan is
@@ -153,6 +158,10 @@ struct Recommending {
     var fit: PlanCheckResult.DowngradeFit? = nil
 
     var heldBack: [WorkAdjustment] { result.state.heldAdjustments.filter(\.blocksDowngrade) }
+
+    /// The follow-up's answers that mean the developer got through: every one but the two that
+    /// hold work back.
+    var gotThrough: [WorkAdjustment] { result.state.heldAdjustments.filter { !$0.blocksDowngrade } }
 
     var evidence: R.Evidence { evidence(result.conclusion) }
 
@@ -209,7 +218,8 @@ struct Recommending {
                 // credits were spent (ruling 30).
                 return wantsMore()
             case .once?, .aFewTimes?:
-                return credits != nil ? change(.buyCredits) : make(.keepForNow)
+                if credits != nil { return change(.buyCredits) }
+                return make(.keepForNow)
             case .often?:
                 return wantsMore()
             case .notSure?, nil:
@@ -221,13 +231,16 @@ struct Recommending {
 
     func make(_ heading: R.Heading, _ note: R.Note = .none, upgrade: R.Upgrade? = nil,
               downgrade: R.Downgrade? = nil) -> R {
-        // A limit that keeps running out: the larger plan is named under Keep … for now too, never
-        // under a firm Keep (ruling 29 f): Compare plans holds it there.
-        let named = upgrade ?? (heading == .keepForNow && evidence == .keepsRunningOut
-                                && result.payer.value != .company ? self.upgrade : nil)
-        var r = R(heading: heading, evidence: evidence, note: note, upgrade: named, downgrade: downgrade,
+        // No larger plan is named under Keep or Keep … for now: Compare plans holds it there.
+        var r = R(heading: heading, evidence: evidence, note: note, upgrade: upgrade, downgrade: downgrade,
                   credits: heading == .buyCredits ? credits : nil, heldBack: heldBack,
                   compareCreditCost: compareCreditCost, hits: hits)
+        // Why Keep wins, from the final heading, the evidence, the answer and the follow-up alone,
+        // so a caution that turned a change into Keep … for now keeps it too.
+        if heading == .keepForNow, evidence == .keepsRunningOut, heldBack.isEmpty,
+           result.answer == .once || result.answer == .aFewTimes {
+            r.gotThrough = gotThrough
+        }
         // Spending measured while the larger plan wins stays said (ruling 29 e).
         if heading == .keepForNow || heading == .upgrade, evidence == .keepsRunningOut,
            result.payer.value != .company {

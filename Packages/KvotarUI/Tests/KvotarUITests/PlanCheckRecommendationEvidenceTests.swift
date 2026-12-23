@@ -279,10 +279,14 @@ final class PlanCheckRecommendationEvidenceTests: XCTestCase {
             let (late, latePanel) = try evaluate(
                 spending(75, meter: { t in t < start + 4 * F.day ? 0 : t < end - 4 * F.hour ? 70 : 75 }), state: state)
             XCTAssertEqual(try heading(late), .keepForNow, "\(answer)")
-            // Ruling 29 e: the spending stays said, beside the larger plan's price, both with their
-            // periods, under Keep … for now too.
-            XCTAssertEqual(latePanel.recommendation.whatToDo,
-                           "You spent $75 on credits in the last 4 weeks. Max costs $80 more a month.", "\(answer)")
+            // Ruling 29 e as amended: under Keep … for now the spending stays said, with its
+            // period, as a reason line; the larger plan's price is not said on the tab.
+            XCTAssertNil(latePanel.recommendation.whatToDo, "\(answer)")
+            let lateLines = latePanel.reasonLines(showFinding: true)
+            XCTAssertEqual(lateLines.filter { $0 == "You spent $75 on credits in the last 4 weeks." }.count, 1,
+                           "\(answer): \(lateLines)")
+            XCTAssertFalse(everything(latePanel).contains { $0.contains("$80") || $0.contains("more a month") },
+                           "\(answer): \(everything(latePanel))")
             // Under Consider upgrading too, never as a claim that the larger plan covers it.
             let often = PlanCheckState(answer: .init(.often, at: at()))
             let (_, upgradePanel) = try evaluate(

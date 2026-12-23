@@ -14,6 +14,12 @@ enum PlanCheckTestTable {
     static func fixture(_ name: String) throws -> PlanCheckFixtures.Fixture {
         try XCTUnwrap(PlanCheckFixtures.fixture(name, table: load()), name)
     }
+
+    /// The suggestion the comparison gives, whatever the heading: under a `Keep …` heading the tab
+    /// shows none (Compare plans alone), and its words still feed What to do under `Consider …`.
+    static func suggestion(_ result: PlanCheckResult, context: PlanCheckDisplay.Context) -> PlanCheckPanel.Suggestion? {
+        PlanCheckDisplay.suggestion(.init(result: result, context: context))
+    }
 }
 
 /// Every heading and its evidence, in the spec's words (docs/spec/stops-and-plan-check.md, "The
@@ -75,7 +81,11 @@ final class PlanCheckDisplayTests: XCTestCase {
         XCTAssertEqual(comparison.current.title, "Max · Current plan")
         XCTAssertEqual(comparison.current.lines, ["$100 a month, list price"])
         XCTAssertEqual(comparison.options.first?.title, "Ultra · $100 more per month")
-        guard case .shown(let suggestion) = max.advice else { return XCTFail("\(max.advice)") }
+        // Keep Max for now: Compare plans alone on the tab; the comparison's own words stay.
+        XCTAssertEqual(max.advice, .none)
+        XCTAssertEqual(max.compare, PlanCheckDisplay.comparePlans)
+        let f = try PlanCheckTestTable.fixture("max")
+        let suggestion = try XCTUnwrap(PlanCheckTestTable.suggestion(f.result, context: f.context))
         XCTAssertEqual(suggestion.line, "Ultra includes more usage.")
 
         let either = try PlanCheckTestTable.fixture("max-or-ultra").panel
@@ -197,17 +207,25 @@ final class PlanCheckDisplayTests: XCTestCase {
         XCTAssertEqual(try words("room-to-spare"),
                        ["You have room to spare on this plan.", "Kvotar recorded no blocks in 8 weeks.",
                         "The highest recorded use was 10% of the weekly limit."])
-        guard case .shown(let s) = try PlanCheckTestTable.fixture("room-to-spare").panel.advice
-        else { return XCTFail("rule 11 keeps the comparison available") }
-        XCTAssertEqual(s.title, "Keep Plus for now.", "decision rule 3: a failed check keeps the plan")
-        XCTAssertEqual(s.line, "Kvotar can’t verify how much usage Go includes.")
+        let f = try PlanCheckTestTable.fixture("room-to-spare")
+        // A Keep heading: the comparison stays available as Compare plans alone.
+        XCTAssertTrue(f.panel.recommendation.isKeep)
+        XCTAssertEqual(f.panel.compare, PlanCheckDisplay.comparePlans, "rule 11 keeps the comparison available")
+        // Decision rule 3: a failed check keeps the plan; why the smaller plan isn't suggested is
+        // a reason line on the tab, after the facts, said once; no box and no plan price.
+        XCTAssertEqual(f.panel.recommendation.heading, "Keep Plus")
+        XCTAssertFalse(f.panel.whatToDoShown(current: true))
+        let lines = f.panel.reasonLines(showFinding: true)
+        XCTAssertEqual(lines.filter { $0 == "Kvotar can’t verify how much usage Go includes." }.count, 1, "\(lines)")
+        XCTAssertEqual(lines.last, "Kvotar can’t verify how much usage Go includes.")
+        XCTAssertFalse(lines.joined().contains("$"), "\(lines)")
     }
 
     func testDowngradeRequiresTwentyPercentSpareOnBothLimitsBeforeRounding() throws {
         typealias F = PlanCheckFixtures
         let table = try PlanCheckTestTable.load()
         func fixture(weekly: Double, short: Double, open: Double? = nil,
-                     endDay: Double = 55) throws -> PlanCheckPanel.Suggestion {
+                     endDay: Double = 55) throws -> PlanCheckPanel {
             let r = F.Recorder(tool: .claude, account: F.claudeKey)
             // Start before day zero to observe eight complete weeks within the table’s validity.
             let end = endDay * F.day
@@ -220,21 +238,26 @@ final class PlanCheckDisplayTests: XCTestCase {
                 t += 4 * F.hour
             }
             let result = r.evaluate(asOf: end, table: table)
-            let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, table: table, now: result.asOf))
-            if case .shown(let suggestion) = panel.advice { return suggestion }
-            return try XCTUnwrap(nil, "Missing suggestion for \(result.conclusion)")
+            let context = PlanCheckDisplay.Context(email: nil, table: table, now: result.asOf)
+            return PlanCheckDisplay.panel(result, context: context)
+        }
+        // What the tab shows: the heading, the box only under Consider, and under Keep the failed
+        // check's reason once among the reason lines, naming no larger plan or price.
+        func keeps(_ panel: PlanCheckPanel, _ reason: String, _ label: String) {
+            XCTAssertEqual(panel.recommendation.heading, "Keep Max", label)
+            XCTAssertFalse(panel.whatToDoShown(current: true), label)
+            let lines = panel.reasonLines(showFinding: true)
+            XCTAssertEqual(lines.filter { $0 == reason }.count, 1, "\(label): \(lines)")
+            XCTAssertFalse(lines.contains { $0.contains("Ultra") || $0.contains("$") }, "\(label): \(lines)")
         }
         let exact = try fixture(weekly: 16, short: 16)
-        XCTAssertEqual(exact.title, "Consider Pro if it includes the features you use.")
-        XCTAssertTrue(exact.line?.contains("20%") == true)
-        let current = try fixture(weekly: 10, short: 10, open: 16.01)
-        XCTAssertEqual(current.title, "Keep Max for now.")
-        let expired = try fixture(weekly: 10, short: 10, endDay: 62)
-        XCTAssertEqual(expired.line, "Kvotar can’t verify how much usage Pro includes.")
+        XCTAssertEqual(exact.recommendation.heading, "Consider downgrading")
+        XCTAssertTrue(exact.whatToDoSentences(current: true).joined().contains("Pro"), "\(exact.whatToDoSentences(current: true))")
+        let margin = "Your readings don’t establish 20% spare capacity on every limit of Pro."
+        keeps(try fixture(weekly: 10, short: 10, open: 16.01), margin, "this week at 16.01%")
+        keeps(try fixture(weekly: 10, short: 10, endDay: 62), "Kvotar can’t verify how much usage Pro includes.", "expired ratio")
         for (weekly, short) in [(16.01, 10.0), (10, 16.01)] {
-            let narrow = try fixture(weekly: weekly, short: short)
-            XCTAssertEqual(narrow.title, "Keep Max for now.", "\(weekly)/\(short)")
-            XCTAssertEqual(narrow.line, "Your readings don’t establish 20% spare capacity on every limit of Pro.")
+            keeps(try fixture(weekly: weekly, short: short), margin, "\(weekly)/\(short)")
         }
     }
 
@@ -404,7 +427,7 @@ final class PlanCheckDisplayTests: XCTestCase {
         if let b = p.blockBox { out += [b.title, b.sentence] }
         switch p.advice {
         case .shown(let s): out += [s.title, s.button] + [s.line].compactMap { $0 }
-        case .setAside(let notice, let undo, _): out += [notice, undo]
+        case .note(let note): out.append(note)
         case .link(let note, let label, _): out += [note, label].compactMap { $0 }
         case .none: break
         }

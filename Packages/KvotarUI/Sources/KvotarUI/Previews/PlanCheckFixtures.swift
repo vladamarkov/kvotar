@@ -39,7 +39,7 @@ public enum PlanCheckFixtures {
         "model-once", "tight-week", "often-tight", "ran-out-once", "no-pattern", "too-few",
         "older-peak", "older-peak-other-plan", "early-look", "early-look-claude", "early-look-blocked", "early-look-why", "no-table",
         "not-identified", "max-or-ultra", "max",
-        "set-aside", "compare-own-price", "request-amount", "request-shared",
+        "old-not-now", "compare-own-price", "request-amount", "request-shared",
         "claude-max-model", "codex-two-weeks", "company-paid", "nothing-read", "first-days", "reset-question",
         "compare-max", "company-quiet", "codex-over-allowance",
     ]
@@ -264,13 +264,15 @@ public enum PlanCheckFixtures {
         }
         let at = Int(base.timeIntervalSince1970 + end)
         switch name {
-        case "five-hour-you-pay", "no-table", "set-aside", "compare-own-price":
+        case "five-hour-you-pay", "no-table", "old-not-now", "compare-own-price":
             codex.history()
             for d in [44.0, 50, 53, 56] { codex.fiveHourStop(at: d * day + 9 * hour, minutes: 58) }
-            if name == "set-aside" {
+            if name == "old-not-now" {
+                // `Not now` as an older build stored it, active on this conclusion: ignored.
                 let first = codex.evaluate(table: table)
-                return make(codex, state: .init(notNow: .init(conclusion: first.conclusion.key,
-                                                              stopRunID: first.lineKey.stopRunID, at: at - 600)))
+                let old = #"{"notNow":{"at":\#(at - 600),"conclusion":"\#(first.conclusion.key)","ended":false,"#
+                    + #""stopRunID":\#(first.lineKey.stopRunID ?? 0)}}"#
+                return make(codex, state: (try? PlanCheckState.decoded(old)) ?? .init())
             }
             if name == "compare-own-price" {
                 return make(codex, state: .init(enteredPrice: .init(amount: "18", currency: "USD",
