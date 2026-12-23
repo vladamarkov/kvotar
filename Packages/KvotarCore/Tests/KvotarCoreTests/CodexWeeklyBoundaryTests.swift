@@ -15,15 +15,19 @@ final class CodexWeeklyBoundaryTests: PlanCheckTestCase {
                               models: models, plan: plan, at: at), at: at)
     }
 
-    private func importWeekly(_ percent: Double, plan: String? = "plus") async throws {
-        let reading = PastLimitReading(tool: .codex, source: .codexLog, account: nil, readAt: time(last),
-                                       limitKey: "", limitName: nil, slot: .secondary, usedPct: percent,
-                                       resetsAt: time(week), windowSeconds: 604_800, planType: plan)
+    private func importWeekly(_ percent: Double, plan: String? = "plus", undated: Double? = nil) async throws {
+        var readings: [(TimeInterval, Double, TimeInterval?)] = [(last, percent, week)]
+        if let undated { readings.append((last + hour, undated, nil)) }
+        let candidates = readings.map { at, value, due in
+            let reading = PastLimitReading(tool: .codex, source: .codexLog, account: nil, readAt: time(at),
+                                           limitKey: "", limitName: nil, slot: .secondary, usedPct: value,
+                                           resetsAt: due.map(time), windowSeconds: 604_800, planType: plan)
+            return SQLiteStore.PastLimitImport.Candidate(sessionId: nil, headerAccount: codexKey, reading: reading)
+        }
         let written = try await store.importPastLimitReadings(
-            .init(source: .codexLog, start: time(zero), candidates: [
-                .init(sessionId: nil, headerAccount: codexKey, reading: reading)
-            ], expectedLiveAccount: nil), isCancelled: { false })
-        XCTAssertEqual(written, .written(rows: 1))
+            .init(source: .codexLog, start: time(undated == nil ? zero : week), candidates: candidates,
+                  expectedLiveAccount: nil), isCancelled: { false })
+        XCTAssertEqual(written, .written(rows: candidates.count))
         let key = codexKey.rawValue
         try await store.withPool { pool in
             try pool.write { db in
@@ -214,6 +218,122 @@ final class CodexWeeklyBoundaryTests: PlanCheckTestCase {
         let expired = try await read(reader, at: now + 100 * day)
         XCTAssertNil(expired.state.answer(for: end))
         XCTAssertTrue(expired.state.resetAnswers?.allSatisfy(\.ended) == true)
+    }
+
+    func testFormerAnswerFollowsTheReplacementDeadlineForward() async throws {
+        try await checkFormerAnswer(shift: 5)
+    }
+
+    func testFormerAnswerFollowsTheReplacementDeadlineBackward() async throws {
+        try await checkFormerAnswer(shift: -5)
+    }
+
+    private func checkFormerAnswer(shift: TimeInterval) async throws {
+        let start = next - 120
+        try await sample(zero, 0, nil)
+        try await sample(zero + 120, 0, nil)
+        try await sample(next, 5, start + week)
+        try await importWeekly(93)
+        typealias Answer = PlanCheckState.ResetAnswer
+        let key = PlanCheckLimit.accountWeekly.key
+        func answer(_ delta: Int, _ value: Answer.Value = .denied) -> Answer {
+            Answer(limit: key, before: time(zero + 120), resetAt: time(start) + delta,
+                   value: value, at: time(next + 60))
+        }
+        var state = PlanCheckState()
+        state.resetAnswers = [answer(0)]
+        try await store.writePlanCheckState(state, tool: .codex, account: codexKey)
+        let reader = try reopen()
+        let before = try await read(reader, at: next + 1800)
+        XCTAssertEqual(before.resets.map(\.answer), [.denied])
+        let original = try XCTUnwrap(before.resets.first?.reset)
+        for delta in [-60, 60] {
+            for value in Answer.Value.allCases {
+                state.resetAnswers = [answer(delta, value)]
+                XCTAssertEqual(state.answer(for: original), value)
+            }
+        }
+        for delta in [-61, 61] {
+            state.resetAnswers = [answer(delta)]
+            XCTAssertNil(state.answer(for: original))
+        }
+        try await sample(next + hour, 6, start + week + shift)
+        let result = try await read(reader, at: next + 2 * hour)
+        XCTAssertEqual(result.resets.map(\.answer), [.denied])
+        XCTAssertEqual(result.resets.map(\.asks), [false])
+        XCTAssertEqual(result.weeklyHistory.completed.map(\.rescued), [false])
+        let end = try XCTUnwrap(result.resets.first?.reset)
+        XCTAssertEqual(end.windowEnd?.pressure, false)
+        XCTAssertEqual(end.before, time(last))
+        XCTAssertEqual(end.at, time(zero))
+        XCTAssertNil(result.state.endingResetAnswers(before: time(next)).answer(for: end))
+        try await reader.saveResetAnswer(.confirmed, for: end, tool: .codex, account: codexKey, asOf: date(now))
+        let edited = try await read(reopen())
+        XCTAssertEqual(edited.state.resetAnswers?.map(\.before), [time(last)])
+        XCTAssertEqual(edited.resets.map(\.answer), [.confirmed])
+    }
+
+    func testPositiveLogReadingWithNoDeadlineKeepsTheFullWeek() async throws {
+        try await sample(week + hour, 5, 2 * week)
+        try await importWeekly(93, undated: 94)
+        let result = try await read(reopen(), at: week + day)
+        let old = try XCTUnwrap(result.weeklyHistory.completed.first)
+        XCTAssertEqual(old.period.end, time(week))
+        XCTAssertFalse(old.period.endedEarly)
+        XCTAssertEqual(old.countedPeak, 94)
+        XCTAssertEqual(old.atLeast, 94)
+        XCTAssertFalse(old.rescued)
+        XCTAssertTrue(result.resets.isEmpty)
+        let facts = try await store.limitFactsForTesting(.codex, from: base, until: date(week + day),
+                                                         calendar: MonthlyRecord.utc)
+        let history = try XCTUnwrap(facts.windows.first { $0.limit == .accountWeekly })
+        XCTAssertEqual(history.actualEnd, date(week))
+        XCTAssertFalse(history.endedEarly)
+        XCTAssertEqual(history.peak, 93, "History uses only dated imports")
+    }
+
+    func testFirstCountedHitAfterADisputedHour() async throws {
+        try await checkDisputedStart(withdrawn: false, counted: 100)
+    }
+
+    func testFirstCountedHitAfterAWithdrawalAndADisputedHour() async throws {
+        try await checkDisputedStart(withdrawn: true, counted: 100)
+    }
+
+    func testTheDisputedHighCannotCountAsUseOrAHit() async throws {
+        try await checkDisputedStart(withdrawn: false, counted: 52)
+    }
+
+    private func checkDisputedStart(withdrawn: Bool, counted: Double) async throws {
+        let start = last + hour
+        let prior = counted == 100 ? 100.0 : 46
+        try await sample(day, prior, week)
+        try await sample(last, prior, week)
+        if withdrawn { try await sample(zero, 0, nil) }
+        try await sample(start, 100, start + week)
+        try await sample(start + 300, 100, start + week, plan: "prolite")
+        try await sample(start + hour, counted, start + week)
+        try await sample(start + 2 * day, counted, start + week)
+        let asOf = start + week + hour
+        let result = try await read(reopen(), at: asOf)
+        XCTAssertTrue(result.plan.isDisputed(time(start)))
+        XCTAssertTrue(result.plan.counts(time(last)))
+        XCTAssertTrue(result.plan.counts(time(start + hour)))
+        let raw = PlanCheck.evaluate(.init(tool: .codex, account: codexKey, runs: try await runs(.codex),
+                                           table: table, asOf: date(asOf)))
+        for record in [result, raw] {
+            let weeks = record.weeklyHistory.completed
+            XCTAssertEqual(weeks.map(\.atLeast), [counted, prior])
+            XCTAssertEqual(weeks.first?.observed, counted)
+            if counted == 100 {
+                XCTAssertEqual(weeks.map(\.datedHits.count), [1, 1])
+                XCTAssertEqual(weeks.first?.hit?.at, time(start + hour))
+                XCTAssertEqual(record.conclusion, .weeklyKeepsRunningOut(weeks: 2, ranOutWeeks: 2))
+            } else {
+                XCTAssertTrue(weeks.flatMap(\.datedHits).isEmpty)
+                XCTAssertFalse(weeks.contains { $0.rescued || $0.tight })
+            }
+        }
     }
 
     func testExcludedPlanDatesTheWithdrawalButCannotSupplyAPercentage() async throws {

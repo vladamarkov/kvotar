@@ -60,6 +60,21 @@ final class PlanCheckCodexWindowCopyTests: XCTestCase {
                        "In the week to \(day(42 * d - 1)), your weekly limit reached 93% on \(day(41 * d)) and a reset got you through.")
     }
 
+    func testAnUndatedImportedRiseNeverPromptsForAReset() throws {
+        let table = try PlanCheckTestTable.load()
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        let at = { (t: TimeInterval) in Int(F.base.timeIntervalSince1970 + t) }
+        let older = EarlyLook.Older(readings: [
+            .init(at: at(41 * d), percent: 93, reset: at(47 * d), source: .codexLog),
+            .init(at: at(41 * d + h), percent: 94, reset: nil, source: .codexLog)
+        ], words: [F.word(40, "plus")], planNow: "plus")
+        window(r, from: 47 * d + h, due: 54 * d, end: nil, to: 48 * d)
+        let result = r.evaluate(asOf: 48 * d, table: table, older: older)
+        let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, table: table, now: F.base + 48 * d))
+        XCTAssertTrue(result.resets.isEmpty)
+        XCTAssertFalse(panel.sentences.contains { $0.contains("reset got you through") })
+    }
+
     /// Coordinator finding 1: the only finished windows all ended early, at 90 %, 39 % and 12 %.
     /// None is full length, so nothing says the plan fits; the 90 % end is pressure and leads.
     func testOnlyEarlyEndedWindowsNeverSayFits() throws {
