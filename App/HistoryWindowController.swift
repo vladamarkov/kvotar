@@ -70,6 +70,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
             window.setFrame(WindowPlacement.frame(anchor: anchor, mainScreen: screens.main, size: size),
                             display: false)
         }
+        fitMinimum(window)
         // From closed, `30 days`; a page already held swaps in at once.
         if !wasOpen { viewModel.open() }
         present(window)
@@ -112,11 +113,16 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     /// of the display most of it is on. Nil when it is closed or on no display.
     var windowAnchor: WindowPlacement.Anchor? {
         guard let window, viewModel.isOpen else { return nil }
-        let frame = window.frame
+        guard let screen = display(holding: window.frame) else { return nil }
+        return WindowPlacement.Anchor(source: .window, frame: window.frame, screen: screen)
+    }
+
+    /// The usable frame of the display most of `frame` is on; nil when it is on none.
+    private func display(holding frame: CGRect) -> CGRect? {
         func area(_ rect: CGRect) -> CGFloat { rect.isNull ? 0 : rect.width * rect.height }
         guard let screen = screens().all.max(by: { area($0.intersection(frame)) < area($1.intersection(frame)) }),
               area(screen.intersection(frame)) > 0 else { return nil }
-        return WindowPlacement.Anchor(source: .window, frame: frame, screen: screen)
+        return screen
     }
 
     /// Rows the page reads were written. A burst is gathered into one: an open window then reads
@@ -208,6 +214,23 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         return CGSize(width: max(size.width, least.width), height: max(size.height, least.height))
     }
 
+    /// The least frame on the display the window is on: the minimum content and the title bar,
+    /// cut on each axis to what that display's usable frame holds. On every display that holds the
+    /// minimum it is the minimum itself.
+    private func leastFrame(of window: NSWindow) -> CGSize {
+        let least = window.frameRect(forContentRect: NSRect(origin: .zero, size: Self.minimumContent)).size
+        guard let screen = display(holding: window.frame) else { return least }
+        return CGSize(width: min(least.width, screen.width), height: min(least.height, screen.height))
+    }
+
+    /// Sets the window's own minimum to `leastFrame`, so it and the resize below agree: on a
+    /// display too small for the minimum, a drag along one edge never pushes the other axis past
+    /// the display; back on one that holds it, the ordinary minimum returns.
+    private func fitMinimum(_ window: NSWindow) {
+        let least = leastFrame(of: window)
+        window.contentMinSize = window.contentRect(forFrameRect: NSRect(origin: .zero, size: least)).size
+    }
+
     // MARK: Keys
 
     /// What a key does while History is key. An accessory app has no menu bar of its own, so the
@@ -245,10 +268,18 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         viewModel.focus()
     }
 
-    /// A resize stops at the minimum content size.
+    /// A resize stops at the minimum content size, or, on a display too small for it, at what that
+    /// display holds on each axis.
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
-        let least = sender.frameRect(forContentRect: NSRect(origin: .zero, size: Self.minimumContent)).size
+        fitMinimum(sender)
+        let least = leastFrame(of: sender)
         return NSSize(width: max(frameSize.width, least.width), height: max(frameSize.height, least.height))
+    }
+
+    /// Moved to another display: the minimum follows it.
+    func windowDidMove(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === self.window else { return }
+        fitMinimum(window)
     }
 
     /// Closing hides the window: the running read and the held pages are dropped; nothing is
