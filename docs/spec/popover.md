@@ -26,7 +26,7 @@ The maintainer ruled on these on 2026-10-04. Where the code does not follow one 
 in *Known gaps* below, which a later agreed issue closes.
 
 1. **The History footer gets a label that matches what it opens.** Built: it reads `History ›`
-   and opens the History page on `30 days` ([History window](history.md#the-page)). Reason: a link
+   and opens the History page, from closed on `30 days` ([History window](history.md#the-page)). Reason: a link
    must say where it goes. (`PopoverFooterView`, `DisplayFormatter.historyLinkLabel`)
 2. **Delete the dead builders and the tests that pin them**, beyond those already in
    [display semantics' Dead builders row](display-semantics.md#known-gaps): `offMachineLive`,
@@ -566,13 +566,15 @@ Tests: `DisplayFormatterLocalActivityTests`, `DisplayFormatterElsewhereRowTests`
 ## Links to History
 
 The footer is the popover's one link to History. It closes the active surface (popover or app
-window) before History opens. (`App/AppDelegate.swift`: `viewModel.onOpenHistory`)
+window) before History opens, after reading where that surface is: History opens against it
+([where it opens](history.md#opening-and-living)). (`App/AppDelegate.swift`: `viewModel.onOpenHistory`)
 
 - **The footer** is one band on the chrome band, in supporting text: `History ›`, the word from
   `DisplayFormatter.historyLinkLabel` and one chevron drawn by the view, one button with its own
   hit and hover area, darker blue under the pointer (`PopoverFooterView`). It sits inside the
   scroll body, also on the loading and idle cards, and not under a setup card or the welcome. It
-  opens the History page on `30 days`, as the menu item does (`AppViewModel.openHistory`;
+  opens the History page, from closed on `30 days`, as the menu item does; an open History is
+  raised with its period kept (`AppViewModel.openHistory`;
   `HistoryWindowController.show`). The footer holds no Plan Check link: the plan row below the
   limits opens Plan Check on that tool's page when the window is closed; an open or minimised
   window is brought forward as it is ([Plan Check v2](plan-check-v2.md#implementation-status),
