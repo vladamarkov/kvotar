@@ -155,8 +155,11 @@ struct PlanCheckCompareSheetView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             verdict
-            Text(sheet.rowsTitle).font(.system(size: 13, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(sheet.rowsTitle).font(.system(size: 13, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                availability(sheet.availability.shared)
+            }
             legend
             ForEach(sheet.limits, id: \.limit) { limit in limitView(limit) }
             if let options, !options.options.isEmpty {
@@ -271,12 +274,20 @@ struct PlanCheckCompareSheetView: View {
             ?? (sheet.selected == PlanCheckDisplay.Compare.currentName ? nil : .custom(percent: sheet.percent))
     }
 
+    @ViewBuilder private func availability(_ line: String?) -> some View {
+        if let line {
+            Text(line).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     /// Rows of at least 24 pt: 12 pt dates and values, 8 pt rails; a missing or unprojected value
     /// has no rail. Below 480 pt notes go under the row.
     private func limitView(_ limit: PlanCheckCompareSheet.Limit) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(limit.name).font(.system(size: 13, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
+            availability(sheet.availability.byLimit[limit.limit])
             if let note = limit.note {
                 Text(note).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

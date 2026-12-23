@@ -123,6 +123,30 @@ public struct PlanCheckCompareSheet: Sendable, Equatable {
     public let details: [String]
     /// `Assumes you were on Claude Max the whole time.`, always shown.
     public let assumes: String?
+    /// The range is a maximum. Count completed rows, even ones with no reading, and
+    /// share the explanation only where every limit shows the same periods.
+    public struct Availability: Sendable, Equatable {
+        public let shared: String?
+        public let byLimit: [PlanCheckLimit: String]
+
+        init(_ limits: [Limit], range: PlanComparison.Range) {
+            func line(_ count: Int) -> String? {
+                guard count > 0, count < range.rawValue else { return nil }
+                return count == 1 ? "1 completed period available" : "\(count) completed periods available"
+            }
+            let periods = limits.map { $0.rows.map(\.period) }
+            if let first = periods.first, periods.dropFirst().allSatisfy({ $0 == first }) {
+                shared = line(first.count)
+                byLimit = [:]
+            } else {
+                shared = nil
+                byLimit = Dictionary(uniqueKeysWithValues: limits.map { ($0.limit, $0.rows.count) })
+                    .compactMapValues(line)
+            }
+        }
+    }
+
+    public let availability: Availability
     /// `Usage on Pro`, `Usage at 75% of your current allowance`.
     public let rowsTitle: String
     public let limits: [Limit]
@@ -279,7 +303,7 @@ extension PlanCheckDisplay {
             details: verdict.details,
             assumes: comparison.assumedPlan.flatMap { id in plans.table?.row(id)?.name }
                 .map { "Assumes you were on \(tool) \($0) the whole time." },
-            rowsTitle: rowsTitle, limits: limits,
+            availability: .init(limits, range: range), rowsTitle: rowsTitle, limits: limits,
             rangeLabels: labels.values.contains { $0.values.contains { !$0.hasPrefix("Week to ") } },
             foot: foot, priceLink: plans.priceLink, done: Compare.done)
     }
