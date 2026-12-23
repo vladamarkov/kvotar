@@ -57,7 +57,7 @@ final class PlanCheckCodexWindowCopyTests: XCTestCase {
         let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, table: table, now: F.base + 44 * d))
         XCTAssertEqual(panel.heading, "One weekly allowance ran short.")
         XCTAssertEqual(panel.sentences.first,
-                       "In the week to \(day(42 * d - 1)), your weekly limit reached 93% and a reset got you through.")
+                       "In the week to \(day(42 * d - 1)), your weekly limit reached 93% on \(day(41 * d)) and a reset got you through.")
     }
 
     /// Coordinator finding 1: the only finished windows all ended early, at 90 %, 39 % and 12 %.

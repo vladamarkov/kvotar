@@ -436,7 +436,15 @@ final class PlanCheckWithdrawnWeeklyTests: PlanCheckTestCase {
                     let result = PlanCheck.evaluate(.init(tool: .codex, account: a, runs: polls, table: table,
                                                           asOf: date(week + day), windows: windows))
                     let rows = result.weeklyHistory.completed
-                    XCTAssertEqual(rows.compactMap(\.atLeast).reduce(0, +), pct)
+                    // Without a recorded end the later start can put part of the original use
+                    // outside this week. That portion is unknown on the lower bound.
+                    let lower = windows.contains(where: \.recorded) || shift < 0 ? pct : 0
+                    XCTAssertEqual(rows.compactMap(\.atLeast).reduce(0, +), lower)
+                    let pair = PlanCheck.evaluate(.init(tool: .codex, account: a, runs: Array(polls.prefix(2)),
+                                                        table: table, asOf: date(week + day), windows: windows))
+                    XCTAssertEqual(pair.weeklyHistory.completed.flatMap(\.datedHits).count, pct == 100 ? 1 : 0)
+                    XCTAssertEqual(pair.weeklyHistory.completed.compactMap(\.atLeast).reduce(0, +), lower)
+                    if case .weeklyKeepsRunningOut = pair.conclusion { XCTFail("Only the deadline moved") }
                     XCTAssertEqual(rows.flatMap(\.datedHits).count, pct == 100 ? 1 : 0)
                     XCTAssertEqual(result.evidence.weeks.limit(codexWeekly)?.runOuts.count, pct == 100 ? 1 : 0)
                     XCTAssertTrue(result.evidence.weeks.limit(codexWeekly)?.weeks.allSatisfy { $0.highSum <= pct } == true)
@@ -457,12 +465,13 @@ final class PlanCheckWithdrawnWeeklyTests: PlanCheckTestCase {
             try await codexWeeklyOnly(a, seq)
             let recorded = try await weeks(.codex, a, asOf: week + day, recorded: true)
             XCTAssertEqual(try week(recorded, codexWeekly, at: n).lowSum, split ? used : 0)
+            if split { XCTAssertEqual(try week(recorded, codexWeekly, at: t).highSum, 46) }
             if offset == -30 {
                 // With no observed end the old figure is inside the new week by time.
                 let raw = try await weeks(.codex, a, asOf: week + day)
                 let w = try week(raw, codexWeekly, at: n)
                 XCTAssertTrue(w.week.holds(time(t)))
-                XCTAssertEqual([w.lowSum, w.highSum], [46, 46])
+                XCTAssertEqual([w.lowSum, w.highSum], [0, 46])
             }
         }
     }

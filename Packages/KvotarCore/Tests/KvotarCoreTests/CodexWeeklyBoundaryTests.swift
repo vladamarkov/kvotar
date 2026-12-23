@@ -11,7 +11,7 @@ final class CodexWeeklyBoundaryTests: PlanCheckTestCase {
 
     private func sample(_ at: TimeInterval, _ used: Double?, _ reset: TimeInterval?,
                         plan: String = "plus", models: [M] = []) async throws {
-        try await write(codex(five: L(5, at + 5 * hour), weekly: used.map { L($0, reset) },
+        try await write(codex(five: L(5, at + 5 * hour), weekly: L(used, reset),
                               models: models, plan: plan, at: at), at: at)
     }
 
@@ -60,6 +60,10 @@ final class CodexWeeklyBoundaryTests: PlanCheckTestCase {
         let weekly = comparison.weeks.filter { $0.limit == .accountWeekly }
         XCTAssertEqual(weekly.last?.share?.mostVersusTarget, .below)
         XCTAssertEqual(weekly.first?.use, 60)
+        let end = try XCTUnwrap(result.resets.first?.reset)
+        XCTAssertFalse(end.refillProven)
+        XCTAssertEqual(end.afterHigh, 0, "the replacement gives no evidence of a fall within the old week")
+        XCTAssertNil(end.crossing)
     }
 
     func testTwoFullWeeksGiveTwoDatedHits() async throws {
@@ -131,7 +135,7 @@ final class CodexWeeklyBoundaryTests: PlanCheckTestCase {
     }
 
     func testEarlierRunAndLaterModelReadingDecideOneEnd() async throws {
-        try await sample(last + 60, nil, nil, models: [M(key: "m", used: 93, reset: week)])
+        try await sample(last + 60, nil, week, models: [M(key: "m", used: 93, reset: week)])
         try await sample(zero, 0, nil)
         try await sample(next, 5, next + week)
         try await importWeekly(40)
@@ -140,7 +144,12 @@ final class CodexWeeklyBoundaryTests: PlanCheckTestCase {
         let reset = try XCTUnwrap(result.resets.first?.reset)
         XCTAssertEqual(reset.limit, .accountWeekly)
         XCTAssertEqual(reset.usedAt, 40)
-        XCTAssertEqual(reset.at, time(zero))
+        // The poll with a deadline but no figure created a record. Its observed end wins.
+        XCTAssertEqual(reset.at, time(next))
+        let raw = PlanCheck.evaluate(.init(tool: .codex, account: codexKey, runs: try await runs(.codex),
+                                           table: table, asOf: date(now), older: result.older))
+        XCTAssertEqual(raw.resets.map(\.reset.at), [time(zero)])
+        XCTAssertEqual(raw.resets.map(\.reset.before), [time(last)])
         XCTAssertEqual(reset.windowEnd?.limit.model, "m")
         XCTAssertEqual(reset.windowEnd?.percent, 93)
         XCTAssertEqual(reset.windowEnd?.pressure, true)
@@ -202,6 +211,9 @@ final class CodexWeeklyBoundaryTests: PlanCheckTestCase {
         let other = try await reader.read(tool: .codex, account: AccountKey(rawValue: "codex:synthetic-b"),
                                           asOf: date(now), calendar: MonthlyRecord.utc)
         XCTAssertNil(other.state.answer(for: end))
+        let expired = try await read(reader, at: now + 100 * day)
+        XCTAssertNil(expired.state.answer(for: end))
+        XCTAssertTrue(expired.state.resetAnswers?.allSatisfy(\.ended) == true)
     }
 
     func testExcludedPlanDatesTheWithdrawalButCannotSupplyAPercentage() async throws {
@@ -225,8 +237,9 @@ final class CodexWeeklyBoundaryTests: PlanCheckTestCase {
         XCTAssertTrue(result.plan.counts(time(zero)))
         let raw = PlanCheck.evaluate(.init(tool: .codex, account: codexKey, runs: try await runs(.codex),
                                            table: table, asOf: date(now)))
-        for evaluated in [raw, result] {
-            XCTAssertEqual(evaluated.weeklyHistory.completed.first?.atLeast, 52)
+        for (evaluated, end) in [(raw, zero), (result, next)] {
+            XCTAssertEqual(evaluated.weeklyHistory.completed.map(\.atLeast), [52, nil])
+            XCTAssertEqual(evaluated.weeklyHistory.completed.last?.period.end, time(end))
             XCTAssertTrue(evaluated.resets.isEmpty)
             XCTAssertNil(evaluated.evidence.weeks.limit(.accountWeekly)?.points.first { $0.at == time(zero) })
         }
@@ -251,6 +264,51 @@ final class CodexWeeklyBoundaryTests: PlanCheckTestCase {
             XCTAssertTrue(result.resets.isEmpty)
             XCTAssertEqual(result.weeklyHistory.completed.first?.atLeast, 52)
         }
+    }
+
+    func testImportedModelAndAccountHaveTheSamePressureAsLocalReadings() async throws {
+        try await sample(zero, 0, nil)
+        try await sample(next, 5, next + week)
+        try await importWeekly(40)
+        let key = codexKey.rawValue, at = time(last), due = time(week)
+        try await store.withPool { pool in
+            try pool.write { db in
+                try db.execute(sql: """
+                    INSERT INTO model_limit_series (tool, polled_at, limit_key, window_slot, used_pct,
+                        resets_at, window_seconds, account_key) VALUES ('codex', ?, 'm', 'secondary', 93, ?, 604800, ?)
+                    """, arguments: [at, due, key])
+            }
+        }
+        let imported = try await read(reopen())
+        let twin = AccountKey(rawValue: "codex:synthetic-local")
+        let localReadings: [(TimeInterval, Double, TimeInterval?)] = [
+            (last, 40, week), (zero, 0, nil), (next, 5, next + week)
+        ]
+        for (t, value, reset) in localReadings {
+            let models = t == last ? [M(key: "m", used: 93, reset: week)] : []
+            try await write(codex(five: L(5, t + 5 * hour), weekly: L(value, reset), models: models,
+                                  account: twin, at: t), at: t)
+        }
+        let local = try await reopen().read(tool: .codex, account: twin, asOf: date(now), calendar: MonthlyRecord.utc)
+        let old = try XCTUnwrap(imported.resets.first?.reset)
+        XCTAssertEqual(old.usedAt, 40)
+        XCTAssertEqual(old.windowEnd?.limit.model, "m")
+        XCTAssertEqual(old.windowEnd?.percent, 93)
+        XCTAssertEqual(old.windowEnd?.pressure, true)
+        XCTAssertEqual(imported.resets.map(\.reset.windowEnd), local.resets.map(\.reset.windowEnd))
+        XCTAssertEqual(imported.resets.map(\.reset.before), local.resets.map(\.reset.before))
+        XCTAssertEqual(imported.weeklyHistory.completed.map(\.rescued), local.weeklyHistory.completed.map(\.rescued))
+    }
+
+    func testUncertainSightingDatesANewWithdrawalWithoutPressure() async throws {
+        try await sample(zero, 0, nil)
+        try await sample(next, 52, next + week)
+        try await importWeekly(93, plan: nil)
+        let result = try await read(reopen())
+        XCTAssertEqual(result.weeklyHistory.completed.last?.earlierClaim, .uncertain)
+        XCTAssertEqual(result.weeklyHistory.completed.last?.period.end, time(zero))
+        XCTAssertTrue(result.resets.isEmpty)
+        XCTAssertEqual(result.weeklyHistory.completed.map(\.atLeast), [52, nil])
     }
 
     func testOnlyWindowEvidenceChangesBetweenReadsOfOlderHits() async throws {
