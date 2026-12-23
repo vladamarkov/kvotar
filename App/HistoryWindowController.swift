@@ -201,7 +201,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         return window
     }
 
-    static let frameName = "Kvotar.HistoryPage"
+    nonisolated static let frameName = "Kvotar.HistoryPage"
 
     /// The least content the page is laid out for, title bar not counted.
     static let minimumContent = NSSize(width: 560, height: 420)
