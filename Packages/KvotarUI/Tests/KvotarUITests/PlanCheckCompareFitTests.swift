@@ -206,16 +206,24 @@ final class PlanCheckCompareFitTests: XCTestCase {
         }
     }
 
-    /// A click at the middle of a placed frame, as the window receives it.
+    /// A click at the middle of a placed frame, delivered as AppKit delivers one: through the
+    /// window's `sendEvent`, to a window ordered in far off every display, as the popover's click
+    /// tests do. Calling the hit view's `mouseDown` directly bypasses the window's event routing,
+    /// which newer macOS uses for SwiftUI buttons: there such a click never reached `Details ›`.
     private func click(_ w: Window, _ frame: CGRect) {
+        if !w.window.isVisible {
+            w.window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+            w.window.orderFrontRegardless()
+            settle(w.window)
+        }
         let point = NSPoint(x: frame.midX, y: w.hosting.bounds.height - frame.midY)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                           windowNumber: w.window.windowNumber, context: nil, eventNumber: 0,
-                                           clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
-            if let event, let target = w.hosting.hitTest(w.hosting.convert(point, from: nil)) {
-                type == .leftMouseDown ? target.mouseDown(with: event) : target.mouseUp(with: event)
-            }
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: w.window.windowNumber, context: nil, eventNumber: 0,
+                                                 clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+            else { continue }
+            w.window.sendEvent(event)
         }
         settle(w.window)
     }
@@ -238,6 +246,7 @@ final class PlanCheckCompareFitTests: XCTestCase {
         XCTAssertNil(w.placed.frames[.details], "Details didn't close")
         click(w, try XCTUnwrap(w.placed.frames[.detailsLink]))
         XCTAssertNotNil(w.placed.frames[.details], "and opens again")
+        w.window.orderOut(nil)
         w.window.contentView = nil
     }
 

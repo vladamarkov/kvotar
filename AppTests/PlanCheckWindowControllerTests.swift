@@ -244,13 +244,26 @@ final class PlanCheckWindowControllerTests: XCTestCase {
 
     /// M5: once after the update, a remembered 640 × 660 becomes 640 × 740; a remembered taller or
     /// wider size is the user's and stays; after the once, 640 × 660 chosen again is kept.
+    ///
+    /// AppKit restores a remembered size against the real display, not the screens the controller
+    /// is given: one taller than that display is shrunk to it before the controller sees it (on a
+    /// 768-pt CI display a remembered 900 came back 642). So the sizes that must be kept are kept
+    /// within what this machine's display holds; one capped so is never 660 or 740 itself.
     func testARememberedOldDefaultBecomesTallerOnce() throws {
         let (old, _) = sized(screen: second, remembered: CGSize(width: 640, height: 660))
         old.show(tool: .claude)
         XCTAssertEqual(contentSize(try XCTUnwrap(old.windowForTesting)), CGSize(width: 640, height: 740))
         old.windowForTesting?.close()
 
-        for kept in [CGSize(width: 640, height: 900), CGSize(width: 820, height: 660), CGSize(width: 600, height: 500)] {
+        let display = try XCTUnwrap(NSScreen.main?.visibleFrame)
+        let chrome = NSWindow.frameRect(forContentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable]).height
+        func fitting(_ size: CGSize) -> CGSize {
+            let most = (display.height - chrome).rounded(.down)
+            guard size.height > most else { return size }
+            // Capped by the display: never the old or the new default itself.
+            return CGSize(width: size.width, height: most == 660 || most == 740 ? most - 1 : most)
+        }
+        for kept in [CGSize(width: 640, height: 900), CGSize(width: 820, height: 660), CGSize(width: 600, height: 500)].map(fitting) {
             let (controller, _) = sized(screen: second, remembered: kept)
             controller.show(tool: .claude)
             XCTAssertEqual(contentSize(try XCTUnwrap(controller.windowForTesting)), kept, "\(kept)")
