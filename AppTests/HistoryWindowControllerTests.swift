@@ -338,10 +338,16 @@ final class HistoryWindowControllerTests: XCTestCase {
         try minimise()
         let away = CGRect(x: 5000, y: 5000, width: placed.width, height: placed.height)
         window.setFrame(away, display: false)
-        controller.show(from: item(atX: 700, on: laptop))
+        XCTAssertEqual(window.frame, away, "moved off every display while minimised")
+        XCTAssertFalse(WindowPlacement.isReachable(window.frame, screens: displays))
+        // An anchor away from the first placement: neither an ignored move nor a restore to where
+        // it was can pass.
+        controller.show(from: item(atX: 1000, on: laptop))
         restored()
         XCTAssertFalse(window.isMiniaturized)
-        XCTAssertEqual(window.frame.midX, 730, "placed again under the item")
+        XCTAssertNotEqual(window.frame, placed, "not back where it was first placed")
+        XCTAssertEqual(window.frame.midX, 1030, "placed again under the new item")
+        XCTAssertEqual(window.frame.maxY, laptop.maxY - WindowPlacement.gapBelowMenuBar)
         XCTAssertEqual(controller.viewModel.target, .twelveMonths, "not reset")
         await settle()
         XCTAssertEqual(loads.count, 3, "nothing read again")
