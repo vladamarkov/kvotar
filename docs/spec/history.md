@@ -134,8 +134,10 @@ Every string of the page comes typed from the display model (`HistoryPage`, buil
 
   It is always inside the usable screen: moved first, shrunk only where it cannot fit. Open or
   minimised (the page is open until the window closes, so also while minimised), any door restores
-  it and raises it where it is, on any display: the period, the held pages and the scroll stay, and
-  nothing is read again. Only when no draggable piece of its title bar is on a display (its display
+  it and raises it where it is, on any display: the period, the held pages and the scroll stay. A
+  return does not restart the page, and fresh pages are not read again; the focus it brings still
+  does what any focus does (below): it checks the local day, tries again a page that could not be
+  read and lets stale pages refresh. Only when no draggable piece of its title bar is on a display (its display
   was unplugged, say) is it placed again as from closed, still keeping its period and pages.
 - **Keys.** While History is key, ⌘W closes it and ⌘Q quits Kvotar: an accessory app has no menu
   bar of its own to give them. Every other key, ⌘ with another modifier, and any key pressed in
@@ -178,7 +180,8 @@ Every string of the page comes typed from the display model (`HistoryPage`, buil
   pages stay on screen and are read again quietly, keeping the reader's scroll position. A page
   read on another local day is stale (the day is compared, never ordered); one already read on the new day is not, however often the
   day is checked (on wake, at midnight, on a clock or zone change and on focus). A focus with fresh
-  pages reads nothing.
+  pages reads nothing, and neither does a return to the open window through a door: it is no new
+  open, only a focus.
 - **Closing stops the window's work.** The running read is cancelled and its result dropped, and
   nothing is read while the window is closed. A cancelled read stops at its next step: before
   each tool's limits read, each work read and the pricing, between attempts, and while it waits on
@@ -202,8 +205,10 @@ Every string of the page comes typed from the display model (`HistoryPage`, buil
   window saved is ignored once. Only the size is used; the place is not remembered (above). The
   smallest is 560 × 420 pt of content, title bar not counted, also after a resize or a smaller saved
   frame; there every line wraps inside its cell and nothing is cut short. The one exception is a
-  display whose usable frame cannot hold the minimum: there the window takes the display's size, and
-  the next open from closed on a display that holds it grows it back to at least the minimum. The content, header
+  display whose usable frame cannot hold the minimum: there the window takes the display's size, a
+  resize stops on each axis at what that display holds (a drag of one edge never pushes the other
+  axis past it), and the next open from closed on a display that holds it grows it back to at least
+  the minimum. The content, header
   included, is at most 960 pt wide and centred. Under the header the whole page scrolls as one.
 - **The Plan Check link** opens Plan Check over History: from closed, level with the History window
   and centred on it; an open or minimised Plan Check is raised where it is, its page, sheet and
