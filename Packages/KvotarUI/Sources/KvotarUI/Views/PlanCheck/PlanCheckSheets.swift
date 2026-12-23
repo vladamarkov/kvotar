@@ -50,9 +50,9 @@ struct PlanCheckCompareSheetView: View {
     /// Pictures and tests open `Details` from the start.
     var detailsOpen = false
     /// The fit test's probe: where the slider, the range selector, the scrolling body, the
-    /// Details link, the open Details and each row's label were placed.
+    /// verdict title, Details link, the open Details and each row's label were placed.
     var placed: ((Part, CGRect) -> Void)? = nil
-    enum Part: Hashable { case slider, ranges, body, detailsLink, details, label(String) }
+    enum Part: Hashable { case slider, ranges, body, title, detailsLink, details, label(String) }
     @State private var optionsOpen = false
     @State private var detailsToggled = false
 
@@ -68,9 +68,12 @@ struct PlanCheckCompareSheetView: View {
                 .padding(.vertical, 12)
             Rectangle().fill(Theme.borderLight).frame(height: 1)
             if scrolls {
-                ScrollView { content }
-                    .frame(minHeight: 100, idealHeight: 400)
-                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.body, $0) }
+                ScrollViewReader { proxy in
+                    ScrollView { content.id(Part.body) }
+                        .onChange(of: sheet.range) { proxy.scrollTo(Part.body, anchor: .top) }
+                        .frame(minHeight: 100, idealHeight: 400)
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.body, $0) }
+                }
             } else {
                 content
             }
@@ -122,6 +125,7 @@ struct PlanCheckCompareSheetView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(sheet.summaryTitle).font(.system(size: 13, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.title, $0) }
                 if let lead = sheet.lead {
                     Text(lead).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
