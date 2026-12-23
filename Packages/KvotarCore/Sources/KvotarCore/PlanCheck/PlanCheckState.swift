@@ -125,7 +125,8 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
         }
 
         private func matches(_ former: LimitWeeks.FormerEnd?) -> Bool {
-            before == former?.before && resetAt == former?.resetAt
+            guard let former, before == former.before, resetAt > before else { return false }
+            return resetAt == former.resetAt || former.starts?.admits(resetAt) == true
         }
 
         static func value(in answers: [Self], limit: String, before: Int, at: Int,

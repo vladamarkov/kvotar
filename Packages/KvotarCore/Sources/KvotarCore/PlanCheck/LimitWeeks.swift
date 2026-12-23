@@ -840,6 +840,9 @@ public struct LimitWeeks: Sendable, Equatable {
         var withdrawals: [Int] = []
         eachIndex(points.count) { k in
             guard points[k].reset == nil, points[k].percent != nil else { return }
+            // A positive older figure with no deadline still belongs in the usage series.
+            // Unlike an idle zero it says nothing about the window ending.
+            guard points[k].run >= 0 || points[k].percent == 0 else { return }
             if gone.contains(k) { withdrawals.append(points[k].at) } else { idle.append(points[k].at) }
         }
         var windows: [(start: Int, end: Int, found: Found, observed: Bool)] = found.indices.compactMap { i in

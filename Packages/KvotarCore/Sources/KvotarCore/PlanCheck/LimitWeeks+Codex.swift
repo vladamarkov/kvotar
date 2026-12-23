@@ -139,13 +139,15 @@ extension LimitWeeks {
         }
 
         /// Before older and new readings were joined, an imported window could be named by
-        /// the last zero in the runs alone. Reconstruct that exact pair only for the same
-        /// early end. A different window, limit or date cannot inherit its answer.
+        /// the last zero in the runs alone. Keep that exact zero. If the replacement's
+        /// start set the end, its deadline can still move within the same window.
         private func formerEnds(_ raw: [Point], withdrawn: Set<Int>, weeks: [Week],
                                 sources: [WindowSource], runs: [ReadingRun], now: Int,
                                 horizon: Int) -> [Week: FormerEnd] {
             let series = Series(id: .accountWeekly, points: raw)
-            let former = codexWindows(sources: sources, weekly: series, runs: runs, now: now, horizon: horizon)
+            let spans = windowSpans(sources: sources, points: raw, limit: .accountWeekly, now: now)
+                .filter { $0.start >= horizon }
+            let former = codexWindows(spans, runs: runs, now: now)
             var matches: [Week: FormerEnd] = [:]
             for week in weeks where week.endedEarly {
                 let candidates = former.filter {
@@ -155,7 +157,11 @@ extension LimitWeeks {
                 guard candidates.count == 1, let prior = candidates.first,
                       let last = series.withPercent.last(where: { $0.isUsable && prior.holds($0.at) }),
                       last.reset == nil, last.percent == 0, withdrawn.contains(last.at) else { continue }
-                matches[week] = FormerEnd(before: last.at, resetAt: prior.end)
+                let replacement = spans.first { $0.start == prior.end }
+                let starts = replacement.map {
+                    Deadlines(earliest: $0.start - ($0.deadlines.latest - $0.deadlines.earliest), latest: $0.start)
+                }
+                matches[week] = FormerEnd(before: last.at, resetAt: prior.end, starts: starts)
             }
             return matches
         }
@@ -164,5 +170,6 @@ extension LimitWeeks {
     struct FormerEnd: Sendable, Equatable {
         let before: Int
         let resetAt: Int
+        let starts: Deadlines?
     }
 }
