@@ -3,7 +3,7 @@ What changes and why, in a few lines. A short diff sketch or tree is fine when i
 than prose.
 
 ## Checks
-Report `make check` and `make test` results for the final revision. A docs-only change runs `make check` alone.
+Report the checks and tests performed, their results, and any verification that remains outstanding.
 Proven: ...
 Not proven: ...
 (Synthetic data only; see .github/pr-proof/README.md.)
