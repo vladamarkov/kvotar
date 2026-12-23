@@ -53,6 +53,8 @@ public enum EarlyLook {
             /// An hour's highest reading, not a reading: it proves a dated high or a hit, never a
             /// time, access, coverage or low use.
             public let hourly: Bool
+            /// Only on the copy classified for Plan Check. Both older cache keys include it.
+            var opensWindow = false
 
             public init(at: Int, percent: Double, reset: Int?, source: Source, noAccount: Bool = false,
                         limit: PlanCheckLimit = .accountWeekly, hourly: Bool = false) {
@@ -182,7 +184,8 @@ public enum EarlyLook {
             eachIndex(readings.count) { i in
                 let r = readings[i]
                 entries.append(Entry(point: .init(at: r.at, percent: r.percent, reset: r.reset,
-                                                  spent: r.percent >= PlanCheckRules.fullPercent, run: -1 - i),
+                                                  spent: r.percent >= PlanCheckRules.fullPercent, run: -1 - i,
+                                                  opensWindow: r.opensWindow),
                                      claim: claims[i], older: r))
             }
             for p in newPoints { entries.append(Entry(point: p, claim: p.at >= cut ? .counted : .otherTier, older: nil)) }

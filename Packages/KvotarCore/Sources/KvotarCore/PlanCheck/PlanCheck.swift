@@ -488,9 +488,14 @@ public enum PlanCheck {
         // older run-out of the 5-hour limit counts in its week), never left out.
         let olderWeekly = input.account.isUnidentified ? []
             : (input.older?.readings ?? []).filter { $0.percent.isFinite }.map(\.at)
+        let readings = LimitWeeks.Readings(runs: runs, record: record, tool: input.tool, now: now,
+                                          sources: windows, older: input.account.isUnidentified ? nil : input.older)
+        PlanCheckHistory.prepareOlder(readings.older, plan: record, tool: input.tool, now: now,
+                                      table: input.table, memo: memo, reusing: previous)
         let weeks = LimitWeeks.read(runs: runs, record: record, table: input.table,
                                     tool: input.tool, asOf: input.asOf, windows: windows,
-                                    answers: state.resetAnswers ?? [], olderWeekly: olderWeekly)
+                                    answers: state.resetAnswers ?? [], olderWeekly: olderWeekly,
+                                    givenWeeks: nil, readings: readings, older: memo.older?.value)
         if input.tool == .codex {
             state = state.endingResetAnswers(
                 before: weeks.accountWeeks.last?.start ?? now - PlanCheckRules.lookBackDays * 86_400)
@@ -500,17 +505,17 @@ public enum PlanCheck {
                                          shared: input.state.shared?.value ?? false)
         let held = Input(tool: input.tool, account: input.account, runs: input.runs,
                          table: input.table, asOf: input.asOf, calendar: input.calendar, state: state,
-                         firstOwnReading: input.firstOwnReading, older: input.older,
+                         firstOwnReading: input.firstOwnReading, older: readings.older,
                          windows: input.windows)
         var facts = Facts(input: held, runs: runs, now: now, record: record, weeks: weeks,
                           monthly: monthly, memo: memo, reusing: previous)
         // The record first: its coverage of older weeks counts in rule 8 like a new week's.
         let history = PlanCheckHistory(
-            weeks: weeks, runs: runs, account: input.account, tool: input.tool, plan: record,
-            asOf: input.asOf, older: input.older, timelines: facts.timelines, table: input.table,
+            weeks: weeks, runs: runs, tool: input.tool, plan: record,
+            asOf: input.asOf, timelines: facts.timelines, table: input.table,
             stops: facts.stops,
             onCredits: facts.weeklyRunOutsOnCredits, spendingCredits: facts.weeklyRunOutsSpendingCredits,
-            answer: held.answer, resetAnswers: state.resetAnswers ?? [], memo: memo, reusing: previous)
+            answer: held.answer, memo: memo, reusing: previous)
         facts.applicable = history.applicableLimits
         facts.history = history
         facts.olderWatched = history.completed.filter { row in

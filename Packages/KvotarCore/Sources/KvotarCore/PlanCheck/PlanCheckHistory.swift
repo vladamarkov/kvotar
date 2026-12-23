@@ -107,15 +107,11 @@ public struct PlanCheckHistory: Equatable, Sendable {
     }
     public func record(_ limit: PlanCheckLimit) -> LimitRecord? { limits.first { $0.limit == limit } }
 
-    init(weeks: LimitWeeks, runs: [ReadingRun], account: AccountKey, tool: Tool, plan: PlanOnRecord, asOf: Date,
-         older: EarlyLook.Older?, timelines: [PlanCheckLimit: EarlyLook.Timeline], table: PlanTable?,
-         stops: [StopReader.Stop], onCredits: [Int], spendingCredits: [Int] = [], answer: WorkAnswer?,
-         resetAnswers: [PlanCheckState.ResetAnswer] = [], memo: PlanCheckMemo = PlanCheckMemo(),
-         reusing previous: PlanCheckMemo? = nil) {
-        let now = Int(asOf.timeIntervalSince1970)
+    /// Decide which older readings count before judging the windows they share with the runs.
+    static func prepareOlder(_ own: EarlyLook.Older?, plan: PlanOnRecord, tool: Tool, now: Int,
+                             table: PlanTable?, memo: PlanCheckMemo, reusing previous: PlanCheckMemo?) {
         let first = plan.firstOwnReading
         let cut = plan.settled.map(\.since).max() ?? Int.min
-        let own = account.isUnidentified ? nil : older
         let planNow = EarlyLook.planNow(own, record: plan)
 
         // The older readings, each with its standing, by limit; before the first run only. Taken
@@ -129,6 +125,17 @@ public struct PlanCheckHistory: Equatable, Sendable {
         let analysis = olderReused ? previous!.older!.value
             : Self.olderAnalysis(olderKey, tool: tool, table: table)
         if let olderKey { memo.older = (olderKey, analysis) }
+    }
+
+    init(weeks: LimitWeeks, runs: [ReadingRun], tool: Tool, plan: PlanOnRecord, asOf: Date,
+         timelines: [PlanCheckLimit: EarlyLook.Timeline], table: PlanTable?,
+         stops: [StopReader.Stop], onCredits: [Int], spendingCredits: [Int] = [], answer: WorkAnswer?,
+         memo: PlanCheckMemo,
+         reusing previous: PlanCheckMemo? = nil) {
+        let now = Int(asOf.timeIntervalSince1970)
+        let first = plan.firstOwnReading
+        let analysis = memo.older?.value ?? PlanCheckMemo.Older()
+        let olderReused = memo.older != nil && previous?.older?.key == memo.older?.key
         let olderOf = analysis.olderOf
         latestOlder = analysis.latestOlder
         /// The readings of `list` (in time order) inside `period`.
@@ -150,25 +157,12 @@ public struct PlanCheckHistory: Equatable, Sendable {
 
         let olderExact = analysis.olderExact
         let olderSeries = analysis.olderSeries
-        var older = olderExact.keys.sorted().flatMap { id in
-            LimitWeeks.earlyResets(series: [id: olderSeries[id]!],
-                                   order: [id], runs: runs, record: plan, table: table, tool: tool)
-        }
-        // Codex: a window that ended early before the first run is classified as a new one is,
-        // from the older readings of the weekly limit and every model at the last reading before
-        // its end, with the developer's answer.
-        if tool == .codex, let first {
-            older = LimitWeeks.withWindowEnds(
-                older, weeks: weeks.accountWeeks.filter { $0.end <= first }, retained: weeks.accountWeeks,
-                series: olderSeries,
-                order: olderExact.keys.sorted(), runs: runs, record: plan, table: table, answers: resetAnswers)
-        }
-        olderResets = older
+        olderResets = weeks.olderResets
         // Only a window's end counts among older resets: another older drop proves no rescue.
-        let olderEnds = older.filter { $0.windowEnd != nil }
+        let olderEnds = olderResets.filter { $0.windowEnd != nil }
         let olderEndsOf = Dictionary(grouping: olderEnds, by: \.limit)
         let newEarlyOf = Dictionary(grouping: weeks.earlyResets, by: \.limit)
-        let deniedEnds = olderEnds.filter { $0.windowEnd?.answer == .denied }
+        let deniedEnds = (olderEnds + weeks.earlyResets).filter { $0.windowEnd?.answer == .denied }
         let olderWeekly = olderSeries[.accountWeekly]
         // What older weeks are worked out with besides the older readings: the last evaluation's
         // weeks hold where these are the same. Only what this evaluation asks for is kept again,
@@ -377,7 +371,8 @@ public struct PlanCheckHistory: Equatable, Sendable {
                 guard claim.counts, !r.hourly else { return }
                 exactReadings.append(r)
                 exact.append(.init(at: r.at, percent: r.percent, reset: r.reset,
-                                   spent: r.percent >= PlanCheckRules.fullPercent, run: -1 - i))
+                                   spent: r.percent >= PlanCheckRules.fullPercent, run: -1 - i,
+                                   opensWindow: r.opensWindow))
             }
             out.olderOf[limit] = pairs
             // The latest exact reading that is a figure: a withdrawn one is none.
