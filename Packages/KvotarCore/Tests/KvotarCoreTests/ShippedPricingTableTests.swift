@@ -193,13 +193,14 @@ final class ShippedPricingTableTests: XCTestCase {
     }
 
     /// The models this machine actually runs must resolve **exactly**, not through the fallback.
-    /// Every one of these was a live miss before STEP_91 (Opus 5: 188 warnings in one hour;
-    /// Haiku: 48) or a wrong rate (`gpt-5.5` at gpt-5.4's numbers).
+    /// Earlier misses included Opus 5 and Haiku. Opus 5.6 and Sonnet 5.6 also used the fallback
+    /// until their exact rows were added.
     func testModelsObservedOnThisMachineHaveExactRows() throws {
         let table = try shippedTable()
         for model in ["claude-opus-5", "claude-opus-4-8", "claude-fable-5", "claude-fable-5-1",
                       "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5-20251001",
                       "claude-haiku-4-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5",
+                      "claude-opus-5-6", "claude-sonnet-5-6",
                       "gpt-5.5", "gpt-5.4", "gpt-5.3-codex",
                       "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6.2-astra",
                       "gpt-6.3-astra"] {
@@ -209,19 +210,19 @@ final class ShippedPricingTableTests: XCTestCase {
 
     /// **Cache reads are 0.1× input on every Claude model except the ones named here.** Anthropic
     /// prices hits and refreshes on Claude Fable 5.1, Mythos 5.1, Fable 5.2 and Mythos 5.2 at
-    /// **0.025×** — a quarter of what the same tier costs on Claude Fable 5, which stays at $1.00. Nothing else in the suite looks at
-    /// a Claude cache-read rate, so before this test a maintainer re-deriving the row from the
-    /// usual multiple would have written $1.00 and nothing would have objected: on the dogfood
+    /// **0.025×** — a quarter of what the same tier costs on Claude Fable 5, which stays at $1.00.
+    /// Applying the usual multiple to Fable 5.1 would have given $1.00. On the dogfood
     /// corpus `claude-fable-5-1` carries 115.7M cache-read tokens in 30 days, so that slip prices
     /// $28.93 of reads at $115.73. The exception is asserted by name, and the rule is asserted for
     /// everyone else, so a future model inherits whichever branch it actually belongs in.
-    /// Claude Opus 5.5 and Claude Sonnet 5.5 are the other exceptions, at **0.05×** ($0.20 on a
-    /// $4.00 input, $0.10 on a $2.00 input).
+    /// Opus and Sonnet 5.5 and 5.6 are the other exceptions, at **0.05×** ($0.20 on a $4.00
+    /// input, $0.10 on a $2.00 input).
     func testClaudeCacheReadsAreATenthOfInputExceptOnTheNamedModels() throws {
         let table = try shippedTable()
         let quarterPercentModels: Set<String> = ["claude-fable-5-1", "claude-mythos-5-1",
                                                  "claude-fable-5-2", "claude-mythos-5-2"]
-        let halfTenthModels: Set<String> = ["claude-opus-5-5", "claude-sonnet-5-5"]
+        let halfTenthModels: Set<String> = ["claude-opus-5-5", "claude-sonnet-5-5",
+                                             "claude-opus-5-6", "claude-sonnet-5-6"]
 
         for name in quarterPercentModels {
             let row = try XCTUnwrap(table.models[name], "\(name) has no pricing row")
@@ -242,12 +243,24 @@ final class ShippedPricingTableTests: XCTestCase {
             let input = try XCTUnwrap(row.inputPerMtok, "\(name) has no input rate")
             XCTAssertEqual(try XCTUnwrap(row.cacheReadPerMtok), input * 0.1, accuracy: 0.000_001,
                            "\(name): cache reads are 0.1× input on every model but Fable/Mythos "
-                           + "5.1 and 5.2, Opus 5.5 and Sonnet 5.5")
+                           + "5.1 and 5.2 and Opus/Sonnet 5.5 and 5.6")
         }
 
         let fallback = try XCTUnwrap(table.fallback["claude"])
         XCTAssertEqual(try XCTUnwrap(fallback.cacheReadPerMtok),
                        try XCTUnwrap(fallback.inputPerMtok) * 0.1, accuracy: 0.000_001)
+    }
+
+    func testOpusAndSonnet56CarryTheirPublishedRates() throws {
+        let table = try shippedTable()
+        XCTAssertEqual(table.models["claude-opus-5-6"],
+                       ModelPricing(provider: "claude", inputPerMtok: 4.00, outputPerMtok: 20.00,
+                                    cacheWrite5mPerMtok: 5.00, cacheWrite1hPerMtok: 8.00,
+                                    cacheReadPerMtok: 0.20, currency: "USD"), "claude-opus-5-6")
+        XCTAssertEqual(table.models["claude-sonnet-5-6"],
+                       ModelPricing(provider: "claude", inputPerMtok: 2.00, outputPerMtok: 10.00,
+                                    cacheWrite5mPerMtok: 2.50, cacheWrite1hPerMtok: 4.00,
+                                    cacheReadPerMtok: 0.10, currency: "USD"), "claude-sonnet-5-6")
     }
 
     /// **`gpt-5.6-sol` is the heaviest Codex row** (409M input tokens in 30 days on this corpus).

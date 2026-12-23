@@ -17,6 +17,7 @@ the line of their change.
   and the Codex plans next to yours are named under the slider.
 - After you answer how often limits changed or delayed your work, Plan Check repeats it in the
   same words (`You said limits changed or delayed your work a few times.`).
+- Estimated token value now uses the published API rates for Claude Opus 5.6 and Sonnet 5.6.
 - The menu bar keeps colour for amber and red: a healthy tool's dot is drawn in the menu bar's own
   ink, a cached or missing reading is a hollow grey ring, and there is no blue. Each empty row has
   one mark in every style: `—` no window open, `––` no reading, `…` loading, and `est` is gone; an
