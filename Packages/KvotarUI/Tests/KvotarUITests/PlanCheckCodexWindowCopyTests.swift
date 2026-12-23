@@ -45,6 +45,21 @@ final class PlanCheckCodexWindowCopyTests: XCTestCase {
         return (result, PlanCheckDisplay.panel(result, context: .init(email: nil, table: table, now: F.base + asOf)))
     }
 
+    func testWithdrawalAfterImportShowsTheLastPercentageAndTheDayItEnded() throws {
+        let table = try PlanCheckTestTable.load()
+        let r = F.Recorder(tool: .codex, account: F.codexKey)
+        let at = { (t: TimeInterval) in Int(F.base.timeIntervalSince1970 + t) }
+        let old = EarlyLook.Older.Reading(at: at(41 * d), percent: 93, reset: at(47 * d), source: .codexLog)
+        r.write(r.codex(five: F.L(5, 42 * d + 5 * h), weekly: F.L(0, nil), at: 42 * d), at: 42 * d)
+        window(r, from: 43 * d, due: 50 * d, end: nil, to: 44 * d)
+        let result = r.evaluate(asOf: 44 * d, table: table,
+                                older: .init(readings: [old], words: [F.word(40, "plus")], planNow: "plus"))
+        let panel = PlanCheckDisplay.panel(result, context: .init(email: nil, table: table, now: F.base + 44 * d))
+        XCTAssertEqual(panel.heading, "One weekly allowance ran short.")
+        XCTAssertEqual(panel.sentences.first,
+                       "In the week to \(day(42 * d - 1)), your weekly limit reached 93% and a reset got you through.")
+    }
+
     /// Coordinator finding 1: the only finished windows all ended early, at 90 %, 39 % and 12 %.
     /// None is full length, so nothing says the plan fits; the 90 % end is pressure and leads.
     func testOnlyEarlyEndedWindowsNeverSayFits() throws {

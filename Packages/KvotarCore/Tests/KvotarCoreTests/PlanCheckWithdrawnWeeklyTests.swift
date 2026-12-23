@@ -371,7 +371,7 @@ final class PlanCheckWithdrawnWeeklyTests: PlanCheckTestCase {
     /// The old window, withdrawn zeros, then a replacement with its own deadline: each window is
     /// its own, so the replacement starts from its own first reading and the old window takes
     /// nothing of it. Higher (full), equal, slightly lower and lower, beside the same deadline
-    /// coming back, and beside a direct change of window with no zero, which is read as before.
+    /// coming back, and beside a direct change of window with no zero.
     func testAReplacementWindowStartsFromItsOwnFirstReading() async throws {
         let t = 5 * day, R = 7 * day, n = t + hour, R2 = n + 7 * day
         struct Case { let name: String; let old: Double; let new: [Double]; let sums: (old: Double, new: Double) }
@@ -380,11 +380,10 @@ final class PlanCheckWithdrawnWeeklyTests: PlanCheckTestCase {
                      Case(name: "slightly", old: 46, new: [43, 45], sums: (46, 45)),
                      Case(name: "lower", old: 10, new: [20, 23], sums: (10, 23))]
         for c in cases {
-            do {
-                let zeros = true
+            for zeros in [false, true] {
                 let a = key("\(c.name)-\(zeros)")
                 var seq: [R] = [(hour, 10, R), (t, c.old, R)]
-                seq += [(t + 2 * m, 0, nil), (t + 4 * m, 0, nil)]
+                if zeros { seq += [(t + 2 * m, 0, nil), (t + 4 * m, 0, nil)] }
                 for (k, used) in c.new.enumerated() { seq.append((n + TimeInterval(k) * hour, used, R2)) }
                 try await codexWeeklyOnly(a, seq)
                 for recorded in [false, true] {
@@ -409,20 +408,6 @@ final class PlanCheckWithdrawnWeeklyTests: PlanCheckTestCase {
                 }
             }
         }
-        // Known gap, pinned so that a change to it is deliberate: with no zero between, a new
-        // window whose deadline overlaps the old one's and starts at the old reading is read as
-        // one period with it (StopReader's moved deadline), as before the withdrawal rule.
-        let direct = key("direct")
-        try await codexWeeklyOnly(direct, [(hour, 10, R), (t, 100, R), (n, 100, R2)])
-        for recorded in [false, true] {
-            let w = try await weeks(.codex, direct, asOf: 6 * day, recorded: recorded)
-            let new = try week(w, codexWeekly, at: n)
-            XCTAssertEqual([new.lowSum, new.highSum], [0, 0], "recorded \(recorded)")
-            XCTAssertEqual(w.limit(codexWeekly)?.runOuts.count, 1, "recorded \(recorded)")
-        }
-        let directResult = try await read(direct, 6 * day)
-        XCTAssertEqual(try row(directResult, at: n).datedHits.count, 0)
-
         // The same deadline back after the zeros stays one window.
         let same = key("same")
         try await codexWeeklyOnly(same, [(hour, 10, R), (t, 46, R), (t + 2 * m, 0, nil), (n, 46, R), (n + hour, 50, R)])
@@ -432,6 +417,53 @@ final class PlanCheckWithdrawnWeeklyTests: PlanCheckTestCase {
             XCTAssertEqual(one.week, try week(w, codexWeekly, at: n + hour).week)
             XCTAssertEqual([one.lowSum, one.highSum], [50, 50], "recorded \(recorded)")
             XCTAssertEqual(keys(w), [])
+        }
+    }
+
+    func testMovingTheDeadlineAloneCannotAddUseOrRunOutAgain() async throws {
+        let t = 5 * day
+        for shift in [-300.0, -90, 90, 300] {
+            for pct in [46.0, 100] {
+                let a = key("slip-\(shift)-\(pct)")
+                let moved = week + shift
+                try await codexWeeklyOnly(a, [(t, pct, week), (t + hour, pct, moved),
+                                              (t + 2 * hour, pct, week), (t + 3 * hour, pct, moved)])
+                let polls = try await runs(.codex, a)
+                let report = LimitWeeks.WindowSource(start: time(shift), scheduledEnd: time(moved),
+                                                     end: nil, width: 604_800)
+                let saved = try await store.readPlanCheckRecord(tool: .codex, account: a, since: base).windows
+                for windows in [[], saved, [report], saved + [report]] {
+                    let result = PlanCheck.evaluate(.init(tool: .codex, account: a, runs: polls, table: table,
+                                                          asOf: date(week + day), windows: windows))
+                    let rows = result.weeklyHistory.completed
+                    XCTAssertEqual(rows.compactMap(\.atLeast).reduce(0, +), pct)
+                    XCTAssertEqual(rows.flatMap(\.datedHits).count, pct == 100 ? 1 : 0)
+                    XCTAssertEqual(result.evidence.weeks.limit(codexWeekly)?.runOuts.count, pct == 100 ? 1 : 0)
+                    XCTAssertTrue(result.evidence.weeks.limit(codexWeekly)?.weeks.allSatisfy { $0.highSum <= pct } == true)
+                    if case .weeklyKeepsRunningOut = result.conclusion { XCTFail("Only the deadline moved") }
+                }
+            }
+        }
+    }
+
+    func testOverlappingStartsNeedEvidenceOfAReplacement() async throws {
+        let t = 5 * day, n = t + hour
+        for (offset, used, withdrawn, split) in [(-30.0, 46.0, false, true), (-300, 46, false, false),
+                                                (-300, 35, false, true), (-300, 46, true, true)] {
+            let a = key("overlap-\(offset)-\(used)-\(withdrawn)")
+            var seq: [R] = [(t, 46, week)]
+            if withdrawn { seq.append((t + 2 * m, 0, nil)) }
+            seq.append((n, used, t + offset + week))
+            try await codexWeeklyOnly(a, seq)
+            let recorded = try await weeks(.codex, a, asOf: week + day, recorded: true)
+            XCTAssertEqual(try week(recorded, codexWeekly, at: n).lowSum, split ? used : 0)
+            if offset == -30 {
+                // With no observed end the old figure is inside the new week by time.
+                let raw = try await weeks(.codex, a, asOf: week + day)
+                let w = try week(raw, codexWeekly, at: n)
+                XCTAssertTrue(w.week.holds(time(t)))
+                XCTAssertEqual([w.lowSum, w.highSum], [46, 46])
+            }
         }
     }
 
