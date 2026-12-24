@@ -5,6 +5,7 @@
 
 # The absolute rules' static tripwires and the agent-doc path check (STEP_239).
 check:
+	python3 -B scripts/release_notes.py
 	scripts/check_rules.sh
 
 test:

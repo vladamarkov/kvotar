@@ -3,7 +3,7 @@
 #
 # On `main`, with a clean tree that is not behind `origin/main`, it raises the build number and the
 # beta label in project.yml by one, repeats the new values on the updates and releases page, opens a
-# changelog section for them under "Unreleased", runs `make check`, commits `Bump to <version>
+# changelog section from pending notes and Unreleased lines, checks it, commits `Bump to <version>
 # <label> (<build>)` and pushes. It refuses, with one line and no change, when a precondition fails.
 # The push to `main` is the maintainer's release bump (CONTRIBUTING.md, "Merging").
 #
@@ -36,14 +36,15 @@ new_label="beta.$((${label#beta.} + 1))"
 new_name="$version $new_label ($new_build)"
 today=$(date +%Y-%m-%d)
 
-# Lines between "## Unreleased" and the next heading, blank ones excluded.
-unreleased=$(awk '/^## Unreleased/ { u = 1; next } u && /^## / { exit } u && NF { n++ } END { print n + 0 }' "$CHANGELOG")
-[ "$unreleased" -gt 0 ] || refuse "Unreleased has no lines in $CHANGELOG"
-
-# --- The seven lines, computed in memory and written together or not at all --------------------
-python3 - "$PROJECT" "$SPEC" "$CHANGELOG" "$version" "$build" "$label" "$new_build" "$new_label" \
+# Validate and assemble the whole release before changing the working tree.
+python3 -B - "$PROJECT" "$SPEC" "$CHANGELOG" "$version" "$build" "$label" "$new_build" "$new_label" \
     "$RELEASES/v$version-$new_label" "$today" <<'PY'
+from pathlib import Path
+import subprocess
 import sys
+sys.path.insert(0, "scripts")
+from release_notes import collect
+
 project, spec, changelog, version, build, label, new_build, new_label, link, today = sys.argv[1:]
 
 def replace(text, path, old, new):
@@ -65,23 +66,26 @@ text = replace(text, spec, f"The `{label}` in a release's name", f"The `{new_lab
 text = replace(text, spec, f'`{version} {label} ({build})`', f'`{version} {new_label} ({new_build})`')
 out[spec] = text
 
-lines = open(changelog).read().split('\n')
-i = lines.index('## Unreleased') + 1  # the awk above has already proven the heading and its lines exist
-while lines[i] == '':
-    i += 1
+prefix, body, notes = collect(changelog, releasing=True)
 heading = f'## [{version} {new_label} ({new_build})]({link}) — {today}'
-out[changelog] = '\n'.join(lines[:i] + [heading, ''] + lines[i:])
+out[changelog] = f"{prefix}{heading}\n\n{body}"
 
-for path, text in out.items():
-    open(path, 'w').write(text)
+# Check the actual release tree. Restore the source files if the check fails.
+originals = {Path(path): Path(path).read_bytes() for path in out}
+try:
+    for path, text in out.items():
+        Path(path).write_text(text, encoding="utf-8")
+    for path in notes:
+        path.unlink()
+    if subprocess.call(["make", "check"]):
+        sys.exit("prepare_release: make check failed; the bump was not written")
+except BaseException:
+    for path, data in {**originals, **notes}.items():
+        path.write_bytes(data)
+    raise
+subprocess.run(["git", "add", "-u", "--", *out, *notes], check=True)
 PY
 
-# --- Check, commit, push --------------------------------------------------------------------------
-if ! make check; then
-    git checkout -q -- "$PROJECT" "$SPEC" "$CHANGELOG"
-    refuse "make check failed; the bump was not written"
-fi
-git add -- "$PROJECT" "$SPEC" "$CHANGELOG"
 git commit -q -m "Bump to $new_name"
 git push -q origin main
 

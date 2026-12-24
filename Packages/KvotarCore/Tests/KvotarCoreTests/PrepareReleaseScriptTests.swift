@@ -1,7 +1,7 @@
 import XCTest
 
 /// `scripts/prepare_release.sh` writes and pushes the release bump (docs/releasing.md, step 1).
-/// Each test runs the script in a temporary git repository holding copies of the four files it
+/// Each test runs the script in a temporary git repository holding copies of the files it
 /// edits, with the `0.3.0 beta.11 (20)` values, whose `origin` is a second temporary bare
 /// repository: nothing here reaches GitHub, and the `make check` the script runs is a stub
 /// Makefile in that repository. The script is copied in, because it finds its repository from its
@@ -27,8 +27,12 @@ final class PrepareReleaseScriptTests: XCTestCase {
         try write("CHANGELOG.md", Fixture.changelog)
         try write("docs/spec/updates-and-releases.md", Fixture.spec)
         try write("Makefile", "check:\n\t@echo stub check\n")
-        let script = Self.repoRoot.appendingPathComponent("scripts/prepare_release.sh")
-        try FileManager.default.copyItem(at: script, to: repo.appendingPathComponent("scripts/prepare_release.sh"))
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent("docs/changes"),
+                                                withIntermediateDirectories: true)
+        for path in ["scripts/prepare_release.sh", "scripts/release_notes.py", "docs/changes/README.md"] {
+            try FileManager.default.copyItem(at: Self.repoRoot.appendingPathComponent(path),
+                                             to: repo.appendingPathComponent(path))
+        }
 
         _ = try git(["init", "-q", "--bare", "--initial-branch=main", origin.path], in: root)
         _ = try git(["init", "-q", "--initial-branch=main"], in: repo)
@@ -83,6 +87,79 @@ final class PrepareReleaseScriptTests: XCTestCase {
         XCTAssertTrue(try read("project.yml").contains("MARKETING_VERSION: \"0.3.0\""), "the version is not touched")
     }
 
+    // MARK: - Pending notes
+
+    private func commitNotes() throws {
+        _ = try git(["add", "-A"], in: repo)
+        _ = try git(["commit", "-qm", "Pending changes"], in: repo)
+    }
+
+    func testIndependentBranchesShipOnceInFilenameOrder() throws {
+        try write("CHANGELOG.md", Fixture.changelogWithEmptyUnreleased)
+        try commitNotes()
+        let first = "- First change. Thanks to Ana.\n"
+        let second = "- Second change\n  with a wrapped line.\n"
+        for (name, text) in [("alpha", first), ("beta", second)] {
+            _ = try git(["checkout", "-qb", name, "main"], in: repo)
+            try write("docs/changes/\(name).md", text)
+            try commitNotes()
+        }
+        _ = try git(["checkout", "-q", "main"], in: repo)
+        for name in ["beta", "alpha"] {
+            _ = try git(["merge", "--no-edit", name], in: repo)
+        }
+        XCTAssertEqual(try read("CHANGELOG.md"), Fixture.changelogWithEmptyUnreleased)
+        let run = try prepareRelease()
+        XCTAssertEqual(run.status, 0, run.stderr)
+        let expected = Fixture.changelogAfterBump(on: Self.today)
+            .replacingOccurrences(of: Fixture.unreleasedLines, with: first + second + "\n")
+        XCTAssertEqual(try read("CHANGELOG.md"), expected)
+        XCTAssertEqual(try git(["ls-files", "docs/changes"], in: repo), "docs/changes/README.md")
+        try assertRefusal(reason: "no pending changes to release")
+    }
+
+    func testKeepsLegacyEntriesBeforeNewNotes() throws {
+        try write("docs/changes/new.md", "- Another change.\n")
+        try commitNotes()
+        let run = try prepareRelease()
+        XCTAssertEqual(run.status, 0, run.stderr)
+        let expected = Fixture.changelogAfterBump(on: Self.today)
+            .replacingOccurrences(of: Fixture.unreleasedLines,
+                                  with: Fixture.unreleasedLines + "- Another change.\n\n")
+        XCTAssertEqual(try read("CHANGELOG.md"), expected)
+    }
+
+    func testUntrackedNoteCannotBePublishedOrRemoved() throws {
+        let name = "docs/changes/local.md"
+        try write(name, "- Local draft.\n")
+        try assertRefusal(reason: "pending files differ from tracked files in docs/changes")
+        XCTAssertEqual(try read(name), "- Local draft.\n")
+    }
+
+    func testRefusesDuplicateAcrossSourcesAndFiles() throws {
+        try write("docs/changes/a.md", "- Kvotar can be installed\n  with Homebrew.\n")
+        try commitNotes()
+        try assertRefusal(reason: "duplicate entry in docs/changes/a.md and CHANGELOG.md")
+        try write("CHANGELOG.md", Fixture.changelogWithEmptyUnreleased)
+        try write("docs/changes/b.md", "- Kvotar can be installed with Homebrew.\n")
+        try commitNotes()
+        try assertRefusal(reason: "duplicate entry in docs/changes/b.md and docs/changes/a.md")
+    }
+
+    func testRefusesMalformedNotesAndLinks() throws {
+        let name = "docs/changes/entry.md"
+        for text in ["", "## Heading", "-  ", "- A\n- B", "- A\n## B"] {
+            try write(name, text)
+            try commitNotes()
+            try assertRefusal(reason: "expected one Markdown bullet in \(name)")
+        }
+        let url = repo.appendingPathComponent(name)
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createSymbolicLink(atPath: url.path, withDestinationPath: "README.md")
+        try commitNotes()
+        try assertRefusal(reason: "invalid note path \(name)")
+    }
+
     // MARK: - Refusals: one line on stderr, no commit, no change
 
     func testRefusesOffMain() throws {
@@ -104,7 +181,7 @@ final class PrepareReleaseScriptTests: XCTestCase {
         try write("CHANGELOG.md", Fixture.changelogWithEmptyUnreleased)
         _ = try git(["commit", "-q", "-am", "Release everything"], in: repo)
         _ = try git(["push", "-q", "origin", "main"], in: repo)
-        try assertRefusal(reason: "Unreleased has no lines in CHANGELOG.md")
+        try assertRefusal(reason: "no pending changes to release")
     }
 
     func testRefusesWhenMainIsBehindOrigin() throws {
@@ -116,9 +193,11 @@ final class PrepareReleaseScriptTests: XCTestCase {
 
     func testRevertsTheFilesWhenTheCheckFails() throws {
         try write("Makefile", "check:\n\t@echo the check says no; exit 1\n")
-        _ = try git(["commit", "-q", "-am", "Break the check"], in: repo)
+        try write("docs/changes/fix.md", "- A fix.\n")
+        try commitNotes()
         _ = try git(["push", "-q", "origin", "main"], in: repo)
         try assertRefusal(reason: "make check failed; the bump was not written")
+        XCTAssertEqual(try read("docs/changes/fix.md"), "- A fix.\n")
     }
 
     /// Runs the script and asserts it exited 1 with the one-line reason as its last word, committed

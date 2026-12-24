@@ -249,8 +249,10 @@ and its author is credited in [CHANGELOG.md](../../CHANGELOG.md).
 What a reader can check in this repository today:
 
 - **What changed in each release:** [CHANGELOG.md](../../CHANGELOG.md), one heading per published
-  build or group of builds with its version, build number and date, and an *Unreleased* section for merged changes not
-  yet in a build.
+  build or group of builds with its version, build number and date.
+- **What is waiting for release:** [individual notes](../changes/) and any older entries under
+  *Unreleased*. Release preparation puts both under the new heading and removes the collected
+  files in that same commit.
 - **What the next build will be called:** the three numbers in `project.yml`.
 - **Which commit a published build came from:** from `0.3.0 beta.10 (19)` on, the tag
   `v<version>-<label>` (for example `v0.3.0-beta.10`) marks the commit the build was made from, and

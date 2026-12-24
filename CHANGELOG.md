@@ -1,7 +1,7 @@
 # Changelog
 
 User-facing changes per release. Build numbers are in brackets. Contributors are credited by name on
-the line of their change.
+the line of their change. See [changes waiting for release](docs/changes/) for new entries.
 
 ## Unreleased
 
