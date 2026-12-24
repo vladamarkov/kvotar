@@ -176,11 +176,11 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         let laptop = self.laptop
         let controller = PlanCheckWindowController(
             viewModel: vm, refresher: refresher, present: { _ in open = true }, isOpen: { _ in open },
-            screens: { PlanCheckPlacement.Screens(main: laptop, all: screens()) })
+            screens: { WindowPlacement.Screens(main: laptop, all: screens()) })
         return (controller, { open = $0 })
     }
 
-    private func item(atX x: CGFloat, on screen: CGRect) -> PlanCheckPlacement.Anchor {
+    private func item(atX x: CGFloat, on screen: CGRect) -> WindowPlacement.Anchor {
         .init(source: .menuBarItem, frame: CGRect(x: x, y: screen.maxY + 4, width: 60, height: 24), screen: screen)
     }
 
@@ -212,7 +212,7 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         var open = false
         let controller = PlanCheckWindowController(
             viewModel: vm, refresher: refresher, present: { _ in open = true }, isOpen: { _ in open },
-            screens: { PlanCheckPlacement.Screens(main: screen, all: [screen]) },
+            screens: { WindowPlacement.Screens(main: screen, all: [screen]) },
             autosaveName: name, defaults: defaults)
         return (controller, { open = $0 })
     }
@@ -296,7 +296,7 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         controller.show(tool: .claude, from: item(atX: 700, on: laptop))
         let window = try XCTUnwrap(controller.windowForTesting)
         XCTAssertEqual(window.frame.midX, 730, "centred under the item")
-        XCTAssertEqual(window.frame.maxY, laptop.maxY - PlanCheckPlacement.gapBelowMenuBar)
+        XCTAssertEqual(window.frame.maxY, laptop.maxY - WindowPlacement.gapBelowMenuBar)
 
         window.setFrame(CGRect(x: 40, y: 60, width: 700, height: 600), display: false)
         window.close()
@@ -304,7 +304,7 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         controller.show(tool: .claude, from: item(atX: 2400, on: second))
         XCTAssertEqual(window.frame.size, CGSize(width: 700, height: 600), "the size is kept")
         XCTAssertEqual(window.frame.midX, 2430, "under the item clicked, on its display")
-        XCTAssertEqual(window.frame.maxY, second.maxY - PlanCheckPlacement.gapBelowMenuBar)
+        XCTAssertEqual(window.frame.maxY, second.maxY - WindowPlacement.gapBelowMenuBar)
         window.close()
     }
 
@@ -312,7 +312,7 @@ final class PlanCheckWindowControllerTests: XCTestCase {
     func testFromTheKvotarWindow() throws {
         let (controller, _) = placed(screens: { [self.laptop] })
         let kvotar = CGRect(x: 200, y: 300, width: 360, height: 520)
-        controller.show(from: .init(source: .kvotarWindow, frame: kvotar, screen: laptop))
+        controller.show(from: .init(source: .window, frame: kvotar, screen: laptop))
         let frame = try XCTUnwrap(controller.windowForTesting).frame
         XCTAssertEqual(frame.maxY, kvotar.maxY)
         XCTAssertEqual(frame.midX, kvotar.midX)
@@ -366,7 +366,7 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         displays = [laptop]
         controller.show(tool: .claude, from: item(atX: 380, on: laptop))
         XCTAssertEqual(window.frame.midX, 410, "recovered under the item")
-        XCTAssertEqual(window.frame.maxY, laptop.maxY - PlanCheckPlacement.gapBelowMenuBar)
+        XCTAssertEqual(window.frame.maxY, laptop.maxY - WindowPlacement.gapBelowMenuBar)
         XCTAssertEqual(window.frame.size, strip.size)
         XCTAssertEqual(controller.viewModel.page, .tool(.claude))
         window.close()
@@ -382,7 +382,7 @@ final class PlanCheckWindowControllerTests: XCTestCase {
         let laptop = self.laptop
         let controller = PlanCheckWindowController(
             viewModel: vm, refresher: refresher, present: { _ in open = true }, isOpen: { _ in open },
-            screens: { PlanCheckPlacement.Screens(main: laptop, all: [laptop]) })
+            screens: { WindowPlacement.Screens(main: laptop, all: [laptop]) })
         return (controller, { open = $0 })
     }
 
