@@ -28,8 +28,7 @@ public struct LimitWeeks: Sendable, Equatable {
         public let spent: Bool
         /// The run's index in the runs read.
         public let run: Int
-        /// The first reading of another window than the reading before it in the series: one
-        /// that follows a withdrawal with a deadline not the withdrawn window's (`Withdrawal`).
+        /// A replacement after a withdrawal or the first figure of a distinct Codex week.
         /// The step into it is a reset, and nothing of it belongs to the window before; how much
         /// came back stays unproven.
         public var opensWindow = false
@@ -435,6 +434,8 @@ public struct LimitWeeks: Sendable, Equatable {
         public let percent: Double
         public let answer: PlanCheckState.ResetAnswer.Value?
         public let pressure: Bool
+        /// The previous answer key for this very end, reconstructed only in memory.
+        var formerEnd: FormerEnd?
     }
 
     /// Every limit read on the counted plan: falls, coverage and the other limits' room.
@@ -507,27 +508,20 @@ public struct LimitWeeks: Sendable, Equatable {
                      answers: [PlanCheckState.ResetAnswer] = [], olderWeekly: [Int] = [],
                      givenWeeks: [Week]?) -> LimitWeeks {
         let now = Int(asOf.timeIntervalSince1970)
-        var order: [PlanCheckLimit] = []
-        var pointsOf: [PlanCheckLimit: [Point]] = [:]
-        for (index, run) in runs.enumerated()
-        where run.firstAt <= now && record.counts(run.firstAt) {
-            var here = Set<PlanCheckLimit>()
-            for limit in run.limits {
-                let id = PlanCheckLimit(limit)
-                guard here.insert(id).inserted else { continue }
-                if pointsOf[id] == nil { order.append(id) }
-                pointsOf[id, default: []].append(Point(
-                    at: run.firstAt, percent: limit.first.percent, reset: limit.first.reset,
-                    spent: limit.spent, run: index))
-                if run.lastAt != run.firstAt {
-                    pointsOf[id, default: []].append(Point(
-                        at: run.lastAt, percent: limit.last.percent, reset: limit.last.reset,
-                        spent: limit.spent, run: index))
-                }
-            }
-        }
+        let readings = Readings(runs: runs, record: record, tool: tool, now: now, sources: windows)
+        return evaluate(readings, runs: runs, record: record, table: table, tool: tool, now: now,
+                        answers: answers, olderWeekly: olderWeekly, older: nil, givenWeeks: givenWeeks).weeks
+    }
+
+    static func evaluate(_ readings: Readings, runs: [ReadingRun], record: PlanOnRecord, table: PlanTable?,
+                         tool: Tool, now: Int, answers: [PlanCheckState.ResetAnswer], olderWeekly: [Int],
+                         older: PlanCheckMemo.Older?, givenWeeks: [Week]? = nil)
+        -> (weeks: LimitWeeks, olderResets: [EarlyReset]) {
+        let order = readings.order
+        let pointsOf = readings.points
         let series = Dictionary(uniqueKeysWithValues: order.map {
-            ($0, Series(id: $0, points: pointsOf[$0] ?? []))
+            ($0, Series(id: $0, points: pointsOf[$0] ?? [],
+                        classified: $0 == .accountWeekly ? readings.weeklyFigures : nil))
         })
         let weeklyAccount = order.first { $0.isAccount && $0.isWeekly }
         let weeklySeries = weeklyAccount.flatMap { series[$0] }
@@ -535,10 +529,9 @@ public struct LimitWeeks: Sendable, Equatable {
         // made-up rolling one. Only an account with a monthly limit and no weekly one (Go) keeps
         // 7-day stretches back from the time of asking, for the monthly limit's coverage alone:
         // nothing there is a weekly window.
-        let monthlyOnly = weeklySeries == nil && windows.isEmpty && order.contains(where: \.isMonthly)
+        let monthlyOnly = weeklySeries == nil && !readings.hasSources && order.contains(where: \.isMonthly)
         var accountWeeks = givenWeeks ?? (tool == .codex && !monthlyOnly
-            ? codexWindows(sources: windows, weekly: weeklySeries, runs: runs, now: now,
-                           horizon: now - PlanCheckRules.lookBackDays * 86_400)
+            ? readings.windows
             : grid(series: weeklySeries, tool: tool, now: now))
         // Ruling 23a: before the first window that holds a weekly reading (the account's or a
         // model's) or an older reading of any limit there are no periods. Windows a report or
@@ -547,7 +540,7 @@ public struct LimitWeeks: Sendable, Equatable {
         if tool == .codex, !monthlyOnly, givenWeeks == nil {
             let read = (order.filter(\.isWeekly).flatMap { id in
                 (series[id]?.observed ?? []).filter { $0.percent != nil }.map(\.at)
-            } + olderWeekly).sorted()
+            } + olderWeekly + readings.earlierSightings).sorted()
             let held = { (w: Week) in read.contains(where: w.holds) }
             if let oldest = accountWeeks.lastIndex(where: held) {
                 if oldest < accountWeeks.count - 1 {
@@ -562,16 +555,25 @@ public struct LimitWeeks: Sendable, Equatable {
 
         var early = earlyResets(series: series, order: order, runs: runs, record: record,
                                 table: table, tool: tool)
-        if tool == .codex {
-            early = withWindowEnds(early, weeks: accountWeeks, series: series, order: order,
-                                   runs: runs, record: record, table: table, answers: answers)
+        let olderSeries = older?.olderSeries ?? [:]
+        var past = olderSeries.keys.sorted().flatMap { id in
+            earlyResets(series: olderSeries, order: [id], runs: runs, record: record, table: table, tool: tool)
         }
+        if tool == .codex {
+            // Judge each end once. Falls retain their own source and run indices.
+            let events = withWindowEnds(past + early, weeks: accountWeeks, series: series, older: olderSeries,
+                                        runs: runs, record: record, table: table, answers: answers,
+                                        legacy: readings.legacy)
+            let first = record.firstOwnReading ?? Int.min
+            past = events.filter { $0.before < first }
+            early = events.filter { $0.before >= first }
+        }
+        // A No clears every limit in the window, across the change of source too.
+        let denied = (early + past).filter { $0.windowEnd?.answer == .denied }
         let build = { (id: PlanCheckLimit, s: Series) -> Limit in
             let own = id.isWeekly && tool == .claude ? grid(series: s, tool: tool, now: now)
                 : accountWeeks
             let ownEarly = early.filter { $0.limit == id }
-            // A No to a Codex window's end clears every limit of the account in that window.
-            let denied = early.filter { $0.windowEnd?.answer == .denied }
             let possible = s.possiblyTightRuns(runs: runs)
             let cut = { (grid: [Week]) in
                 grid.map { week in
@@ -591,8 +593,8 @@ public struct LimitWeeks: Sendable, Equatable {
             if own.count == limit.points.count { return limit }
             return own.isEmpty ? nil : build(limit.id, Series(id: limit.id, points: own))
         }
-        return LimitWeeks(limits: limits, counting: counting, earlyResets: early,
-                          accountWeeks: accountWeeks, noWeeklyBefore: noWeeklyBefore)
+        return (LimitWeeks(limits: limits, counting: counting, earlyResets: early,
+                           accountWeeks: accountWeeks, noWeeklyBefore: noWeeklyBefore), past)
     }
 
     /// Claude's provider weeks for a weekly limit: its last known reset, moved on by 7 days past
@@ -627,10 +629,16 @@ public struct LimitWeeks: Sendable, Equatable {
         for id in order {
             guard let s = series[id] else { continue }
             for (i, kind) in s.kinds.enumerated() where kind == .reset {
-                let pair = [s.withPercent[i - 1].run, s.withPercent[i].run]
+                let a = s.withPercent[i - 1], b = s.withPercent[i]
+                // A distinct week owns its first figure even on a rise. Only a real fall
+                // or a recorded zero can supply refill evidence here. The end itself and
+                // any provider count are judged separately in withWindowEnds.
+                if tool == .codex, id == .accountWeekly, b.opensWindow, b.percent != 0,
+                   let p = a.percent, let q = b.percent, p - q < PlanCheckRules.resetFallPoints { continue }
+                let pair = [a.run, b.run]
                 if byPair[pair] == nil { pairs.append(pair) }
                 byPair[pair, default: []].append(
-                    Fall(id: id, a: s.withPercent[i - 1], b: s.withPercent[i], index: i))
+                    Fall(id: id, a: a, b: b, index: i))
             }
         }
         // First every refill that is proven, so that use after one reset can be added up through
@@ -698,25 +706,28 @@ public struct LimitWeeks: Sendable, Equatable {
     /// takes the place of a fall between the same readings, keeping what the fall proved; a window
     /// with no usable weekly reading inside it has no event. The same for older readings
     /// (`PlanCheckHistory`), whose readings stand in no run.
-    /// `retained`: every window still on screen, where a fall stays; `weeks` when nil.
-    static func withWindowEnds(_ falls: [EarlyReset], weeks: [Week], retained: [Week]? = nil,
-                               series: [PlanCheckLimit: Series],
-                               order: [PlanCheckLimit], runs: [ReadingRun], record: PlanOnRecord,
-                               table: PlanTable?, answers: [PlanCheckState.ResetAnswer]) -> [EarlyReset] {
-        guard let id = order.first(where: { $0.isAccount && $0.isWeekly }), let weekly = series[id] else {
-            return falls
+    static func withWindowEnds(_ falls: [EarlyReset], weeks: [Week], series: [PlanCheckLimit: Series],
+                               older: [PlanCheckLimit: Series], runs: [ReadingRun], record: PlanOnRecord,
+                               table: PlanTable?, answers: [PlanCheckState.ResetAnswer],
+                               legacy: [Week: FormerEnd]) -> [EarlyReset] {
+        let id = PlanCheckLimit.accountWeekly
+        let order = Set(series.keys).union(older.keys).sorted()
+        func lastReading(_ limit: PlanCheckLimit, in week: Week) -> Point? {
+            let usable = { (p: Point) in p.isUsable && week.holds(p.at) }
+            return series[limit]?.withPercent.last(where: usable) ?? older[limit]?.withPercent.last(where: usable)
         }
         var out = falls
         for week in weeks where week.endedEarly {
             guard let scheduled = week.scheduledEnd,
-                  let last = weekly.withPercent.last(where: { $0.isUsable && week.holds($0.at) }),
+                  let last = lastReading(id, in: week),
                   let percent = last.percent else { continue }
-            let next = weekly.withPercent.first { $0.at >= week.end }
+            let next = older[id]?.withPercent.first { $0.at >= week.end }
+                ?? series[id]?.withPercent.first { $0.at >= week.end }
             // Each limit's own last usable reading in the window: a model read after the weekly's
             // last percent still speaks for the window's last hours.
             var top = (limit: id, percent: percent)
             for other in order where other != id && (other.isWeekly || !other.isAccount) {
-                guard let p = series[other]?.withPercent.last(where: { $0.isUsable && week.holds($0.at) }),
+                guard let p = lastReading(other, in: week),
                       let q = p.percent, q > top.percent else { continue }
                 top = (other, q)
             }
@@ -729,12 +740,15 @@ public struct LimitWeeks: Sendable, Equatable {
                     savedResetUse(runs: runs, a: last.run, b: n.run, fell: [id], record: record, table: table)
                 } ?? .unknown)
             // The window's last weekly reading names its end, whenever the end was seen.
-            let answer = answers.last { !$0.ended && $0.limit == id.key && $0.before == last.at }?.value
+            let former = last.run < 0 ? legacy[week] : nil
+            let answer = PlanCheckState.ResetAnswer.value(in: answers, limit: id.key, before: last.at,
+                                                          at: at, window: true, former: former)
             // No always wins; Yes or a reading of 90 % or more is pressure. The provider's count
             // proves use, never pressure on its own.
             let pressure = answer == .denied ? false
                 : answer == .confirmed || top.percent >= PlanCheckRules.tightPercent
-            let end = WindowEnd(limit: top.limit, percent: top.percent, answer: answer, pressure: pressure)
+            let end = WindowEnd(limit: top.limit, percent: top.percent, answer: answer, pressure: pressure,
+                                formerEnd: former)
             if let fall {
                 var event = out[fall]
                 event.at = at
@@ -750,8 +764,7 @@ public struct LimitWeeks: Sendable, Equatable {
         }
         // A weekly fall in a window no longer read leaves with it: it is asked nowhere, also not
         // in the window after.
-        let kept = retained ?? weeks
-        out.removeAll { e in e.limit == id && e.windowEnd == nil && !kept.contains { $0.holds(e.before) } }
+        out.removeAll { e in e.limit == id && e.windowEnd == nil && !weeks.contains { $0.holds(e.before) } }
         return out.sorted { ($0.at, $0.limit) < ($1.at, $1.limit) }
     }
 
@@ -767,13 +780,14 @@ public struct LimitWeeks: Sendable, Equatable {
     ///
     /// `points`: every reading of `limit` as read, the withdrawn ones included.
     static func windowSpans(sources: [WindowSource], points: [Point], limit: PlanCheckLimit?,
-                            now: Int) -> [WindowSpan] {
-        let tolerance = StopReader.tolerance
+                            now: Int, withdrawnIndices: Set<Int>? = nil) -> [WindowSpan] {
         let width = PlanCheckRules.weekSeconds
         struct Found {
             var start: Int?; var earliest: Int; var scheduled: Int; var end: Int?; var observed: Int?
             var width: Int; var lastSeen: Int?; let recorded: Bool
             var points: [Int] = []
+            // Keep the whole group for containment. Its earliest end alone decides display.
+            var reports: [WindowSource] = []
         }
         var found = sources.filter(\.recorded).map {
             Found(start: $0.start, earliest: min($0.earliest ?? $0.scheduledEnd, $0.scheduledEnd),
@@ -791,16 +805,23 @@ public struct LimitWeeks: Sendable, Equatable {
             found[i].earliest = min(found[i].earliest, reset)
             found[i].scheduled = max(found[i].scheduled, reset)
         }
-        for source in sources.filter({ !$0.recorded }).sorted(by: { $0.scheduledEnd < $1.scheduledEnd }) {
-            if let i = joining(source.scheduledEnd) {
+        let reports = sources.filter { !$0.recorded }.sorted {
+            ($0.scheduledEnd, $0.start ?? Int.max) < ($1.scheduledEnd, $1.start ?? Int.max)
+        }
+        for source in reports {
+            let i: Int
+            if let joined = joining(source.scheduledEnd) {
+                i = joined
                 widen(i, source.scheduledEnd)
                 found[i].start = found[i].start ?? source.start
                 if let end = source.end { found[i].end = min(found[i].end ?? end, end) }
             } else {
+                i = found.count
                 found.append(Found(start: source.start, earliest: source.scheduledEnd,
                                    scheduled: source.scheduledEnd, end: source.end, observed: nil,
                                    width: source.width ?? width, lastSeen: nil, recorded: false))
             }
+            found[i].reports.append(source)
         }
         // The latest dated reading of each window found.
         var latestIn: [Int: Int] = [:]
@@ -823,11 +844,14 @@ public struct LimitWeeks: Sendable, Equatable {
         // Readings of the weekly limit that show no window running: Codex's not-started weekly,
         // and a withdrawn window. A withdrawal ends its window only once a dated reading of
         // another window follows it; until then the window may come back.
-        let gone = limit.map { withdrawn(points, limit: $0) } ?? []
+        let gone = withdrawnIndices ?? limit.map { withdrawn(points, limit: $0) } ?? []
         var idle: [Int] = []
         var withdrawals: [Int] = []
         eachIndex(points.count) { k in
             guard points[k].reset == nil, points[k].percent != nil else { return }
+            // A positive older figure with no deadline still belongs in the usage series.
+            // Unlike an idle zero it says nothing about the window ending.
+            guard points[k].run >= 0 || points[k].percent == 0 else { return }
             if gone.contains(k) { withdrawals.append(points[k].at) } else { idle.append(points[k].at) }
         }
         var windows: [(start: Int, end: Int, found: Found, observed: Bool)] = found.indices.compactMap { i in
@@ -845,6 +869,31 @@ public struct LimitWeeks: Sendable, Equatable {
             }
             return (start, end, f, false)
         }.sorted { $0.start < $1.start }
+        // A saved report cannot add an allowance wholly inside one we saw continue. Decide
+        // before clipping: a neighbour must never make a partial overlap look contained.
+        if !reports.isEmpty {
+            let records = windows.filter { $0.found.recorded }
+            windows.removeAll { window in
+                let group = window.found.reports
+                guard !window.found.recorded, window.found.points.isEmpty,
+                      group.allSatisfy({ $0.start != nil }),
+                      let start = group.compactMap(\.start).min(),
+                      let end = group.map({ min($0.end ?? $0.scheduledEnd, $0.scheduledEnd) }).max(),
+                      start < end else { return false }
+                return records.contains { record in
+                    guard record.start <= start, end <= record.end else { return false }
+                    // The Mac could have slept through a replacement. Only this record's own
+                    // dated readings prove continuity. Without an observed end, require one
+                    // at or beyond the report's end, even when the last few hours were watched.
+                    return record.found.points.contains { index in
+                        let at = points[index].at
+                        guard at < record.end, at <= now else { return false }
+                        return at >= end || (record.observed && at > start + StopReader.tolerance
+                            && end - at <= PlanCheckRules.watchedResetSeconds)
+                    }
+                }
+            }
+        }
         // A window ends where the next one starts, at the latest; an observed end stays where the
         // popover has it.
         for i in windows.indices.dropLast() where !windows[i].observed && windows[i + 1].start < windows[i].end {
@@ -863,10 +912,14 @@ public struct LimitWeeks: Sendable, Equatable {
     /// the runs from there, so an older window would be shown without part of its readings.
     static func codexWindows(sources: [WindowSource], weekly: Series?, runs: [ReadingRun],
                              now: Int, horizon: Int? = nil) -> [Week] {
-        let tolerance = StopReader.tolerance
         // Every reading as read: a withdrawn one still says no window was running then.
         let windows = windowSpans(sources: sources, points: weekly?.observed ?? [], limit: weekly?.id, now: now)
             .filter { w in horizon.map { w.start < $0 } != true }
+        return codexWindows(windows, runs: runs, now: now)
+    }
+
+    static func codexWindows(_ windows: [WindowSpan], runs: [ReadingRun], now: Int) -> [Week] {
+        let tolerance = StopReader.tolerance
         let spans = runs.map { ($0.firstAt, $0.lastAt) }.sorted { $0.0 < $1.0 }
         var weeks: [Week] = []
         for (i, w) in windows.enumerated() {
@@ -1153,10 +1206,10 @@ public struct LimitWeeks: Sendable, Equatable {
         let withPercent: [Point]
         let kinds: [Step?]
 
-        init(id: PlanCheckLimit, points observed: [Point]) {
+        init(id: PlanCheckLimit, points observed: [Point], classified: [Point]? = nil) {
             self.id = id
             self.observed = observed
-            let points = LimitWeeks.withoutWithdrawn(observed, limit: id)
+            let points = classified ?? LimitWeeks.withoutWithdrawn(observed, limit: id)
             self.points = points
             // One pass over the points, one over those with a percent: thousands of older
             // readings can make one series.

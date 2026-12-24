@@ -1572,3 +1572,55 @@ final class HistoryLimitWindowsTests: PlanCheckTestCase {
         XCTAssertEqual(joined.coverage.readingsFrom, date(past + 34 * day))
     }
 }
+
+extension HistoryLimitWindowsTests {
+    func testContainedReportKeepsFourWeeksAndBothHitsAcrossReaders() async throws {
+        let start = 3 * week
+        let cut = start + 3 * day + hour
+        let now = cut + day
+        for i in 0...3 {
+            let from = Double(i) * week
+            let end = i == 3 ? cut : from + week
+            let peak = i == 0 || i == 3 ? 100.0 : 24.0
+            try await poll(from: from, to: end - 1, every: 4 * hour) { t in
+                codex(five: L(2, t + 5 * hour), weekly: L(t >= end - day ? peak : 7, from + week), at: t)
+            }
+        }
+        let current = codex(five: L(2, cut + 5 * hour), weekly: L(9, cut + week), at: cut)
+        try await write(current, at: cut)
+        let reader = PlanCheckReader(store: store, table: table)
+        func read() async throws -> PlanCheckResult {
+            try await reader.read(tool: .codex, account: codexKey, asOf: date(now), calendar: MonthlyRecord.utc)
+        }
+        func rows(_ result: PlanCheckResult) -> [PlanComparison.Week] {
+            result.compare(target: .custom(percent: 100), range: .eight, table: table).weeks
+                .filter { $0.limit == .accountWeekly }
+        }
+        let unanswered = try await read()
+        try await reader.saveAnswer(.often, tool: .codex, account: codexKey, asOf: date(now - 60))
+        let before = try await read()
+        XCTAssertEqual(rows(before).map(\.use), [100, 24, 24, 100])
+        XCTAssertEqual(before.recommendation(table: table).heading, .upgrade)
+
+        // One more reading of the old deadline an hour after the saved report ended.
+        try await report(end: cut - 2 * hour, scheduled: start + 8 * hour + week, readAt: cut + hour)
+        let after = try await read()
+        XCTAssertEqual(after.answer, .often)
+        XCTAssertEqual(rows(after), rows(before))
+        XCTAssertEqual(after.weeklyHistory.recentCountedHits, 2)
+        XCTAssertEqual(after.recommendation(table: table), before.recommendation(table: table))
+        try await reader.saveAnswer(nil, tool: .codex, account: codexKey, asOf: date(now))
+        let cleared = try await read()
+        XCTAssertEqual(cleared.recommendation(table: table), unanswered.recommendation(table: table))
+
+        let history = try await facts(days: 30, at: now)
+        let weeks = windows(history, .accountWeekly).sorted { $0.start > $1.start }
+        XCTAssertEqual(weeks.map(\.start), rows(after).map { Date(timeIntervalSince1970: Double($0.period.start)) })
+        XCTAssertEqual(weeks.first?.actualEnd, date(cut))
+        let last = await LocalReportPeriod.lastWeek.span(
+            snapshot: current, polledAt: date(cut), restored: false, account: codexKey, store: store,
+            now: date(now), calendar: MonthlyRecord.utc).interval
+        XCTAssertEqual(last?.start, date(start))
+        XCTAssertEqual(last?.end, date(cut))
+    }
+}

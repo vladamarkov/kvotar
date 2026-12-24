@@ -243,6 +243,8 @@ final class PlanCheckCompareTests: XCTestCase {
         XCTAssertEqual(s.summary, ["Kvotar compares plans from completed weeks with readings, and none of these has one yet."])
         XCTAssertTrue(s.limits.flatMap(\.rows).allSatisfy { $0.value.isEmpty && $0.fill == nil && $0.track == nil })
         XCTAssertEqual(s.account, "Codex")
+        XCTAssertNil(s.availability.shared)
+        XCTAssertTrue(s.availability.byLimit.isEmpty)
     }
 
     /// Gaps stay gaps, and the assumption is said beside the result.
@@ -267,6 +269,8 @@ final class PlanCheckCompareTests: XCTestCase {
             // Readings start on day 0: eight whole weeks, and the three days before the first.
             XCTAssertEqual(weekly.filter { !$0.value.isEmpty }.count, [4: 4, 8: 8, 12: 9][range.rawValue], "\(range)")
             XCTAssertEqual(s.range, range)
+            XCTAssertNil(s.availability.shared, "Claude keeps all dated slots, including unread ones")
+            XCTAssertTrue(s.availability.byLimit.isEmpty)
             XCTAssertEqual(s.marks, sheet(f, Self.pro).marks)
         }
     }
@@ -433,6 +437,7 @@ final class PlanCheckCompareTests: XCTestCase {
                           s.summaryTitle, s.rowsTitle, s.rangeSpoken, s.done] + s.summary + s.foot
                 texts += s.marks.map(\.spoken) + s.ranges.map(\.label) + [s.price, s.assumes, s.priceLink].compactMap { $0 }
                 texts += [s.lead, s.hint, s.smallerEnd, s.largerEnd, s.detailsLabel, s.hideDetailsLabel].compactMap { $0 }
+                texts += [s.availability.shared].compactMap { $0 } + s.availability.byLimit.values
                 texts += s.details + s.legend
                 texts += s.limits.flatMap { [$0.name] + [$0.note].compactMap { $0 } + $0.rows.flatMap { [$0.label, $0.spoken] + $0.notes } }
             }
@@ -747,3 +752,52 @@ final class PlanCheckCompareTests: XCTestCase {
 
 
 
+
+extension PlanCheckCompareTests {
+    static func codexPeriods(_ count: Int, unread: Int? = nil) throws -> PlanCheckFixtures.Fixture {
+        typealias F = PlanCheckFixtures
+        let table = try PlanCheckTestTable.load()
+        let recorder = F.Recorder(tool: .codex, account: F.codexKey)
+        let start = 3 * F.day
+        let now = start + Double(count) * F.week + F.day
+        var windows: [LimitWeeks.WindowSource] = []
+        if let unread {
+            let at = Int((F.base + start + Double(unread) * F.week).timeIntervalSince1970)
+            windows.append(.init(start: at, scheduledEnd: at + Int(F.week), end: nil, width: Int(F.week)))
+        }
+        recorder.history(from: start, to: now, skip: { Int(($0 - start) / F.week) == unread })
+        let result = recorder.evaluate(asOf: now, table: table, windows: windows)
+        return .init(name: "codex", result: result, context: .init(email: nil, table: table, now: F.base + now))
+    }
+
+    func testAvailabilityCountsCompletedPeriodsIncludingUnreadOnes() throws {
+        for count in [0, 1, 4, 12] {
+            let f = try Self.codexPeriods(count, unread: count == 4 ? 1 : nil)
+            XCTAssertNotNil(f.result.weeklyHistory.open)
+            for range in PlanComparison.Range.allCases {
+                let s = sheet(f, nil, range)
+                let expected = min(count, range.rawValue)
+                XCTAssertEqual(s.limits.first?.rows.count ?? 0, expected)
+                let line = count == 1 ? "1 completed period available" : "4 completed periods available"
+                XCTAssertEqual(s.availability.shared, count > 0 && count < range.rawValue ? line : nil)
+                XCTAssertTrue(s.availability.byLimit.isEmpty)
+                if count == 4 {
+                    XCTAssertEqual(s.limits.count, 2)
+                    XCTAssertEqual(try rows(s, "Weekly").filter { $0.notes == ["No reading"] }.count, 1)
+                }
+            }
+        }
+    }
+
+    func testAvailabilityByLimitWhenTheRowsDiffer() throws {
+        let one = try XCTUnwrap(sheet(Self.codexPeriods(1), nil).limits.first { $0.limit == .accountWeekly })
+        let four = try XCTUnwrap(sheet(Self.codexPeriods(4), nil).limits.first { $0.limit == .accountFiveHour })
+        let short = PlanCheckCompareSheet.Availability([one, four], range: .eight)
+        XCTAssertNil(short.shared)
+        XCTAssertEqual(short.byLimit, [.accountWeekly: "1 completed period available",
+                                       .accountFiveHour: "4 completed periods available"])
+        let mixed = PlanCheckCompareSheet.Availability([one, four], range: .four)
+        XCTAssertNil(mixed.shared)
+        XCTAssertEqual(mixed.byLimit, [.accountWeekly: "1 completed period available"])
+    }
+}

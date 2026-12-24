@@ -24,6 +24,8 @@ final class PlanCheckMemo: @unchecked Sendable {
         let tool: Tool
         let table: PlanTable?
         let current: String?
+        /// Window sources can change without a change in the older readings.
+        let openings: Set<EarlyLook.Older.Reading>
     }
 
     /// The older readings by limit, each with its standing, and what is built from them alone.
@@ -90,6 +92,8 @@ final class PlanCheckMemo: @unchecked Sendable {
         let cut: Int
         let table: PlanTable?
         let current: String?
+        /// Window sources can change without a change in the older readings.
+        let openings: Set<EarlyLook.Older.Reading>
         let provenRefills: [Int]
     }
 

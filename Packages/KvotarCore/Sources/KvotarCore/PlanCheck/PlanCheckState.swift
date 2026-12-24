@@ -120,8 +120,22 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
         /// A Codex window's end is named by the window's last weekly reading alone: when its end
         /// was seen can change with a later poll, the window it ended cannot.
         func isFor(_ reset: LimitWeeks.EarlyReset) -> Bool {
-            limit == reset.limit.key && before == reset.before
-                && (resetAt == reset.at || reset.windowEnd != nil)
+            limit == reset.limit.key && ((before == reset.before && (resetAt == reset.at || reset.windowEnd != nil))
+                || (!ended && matches(reset.windowEnd?.formerEnd)))
+        }
+
+        private func matches(_ former: LimitWeeks.FormerEnd?) -> Bool {
+            guard let former, before == former.before, resetAt > before else { return false }
+            return resetAt == former.resetAt || former.starts?.admits(resetAt) == true
+        }
+
+        static func value(in answers: [Self], limit: String, before: Int, at: Int,
+                          window: Bool, former: LimitWeeks.FormerEnd?) -> Value? {
+            if let current = answers.last(where: {
+                !$0.ended && $0.limit == limit && $0.before == before && (window || $0.resetAt == at)
+            }) { return current.value }
+            guard let former else { return nil }
+            return answers.last { !$0.ended && $0.limit == limit && $0.matches(former) }?.value
         }
 
         /// It ends when its event leaves the weeks the plan check reads.
@@ -184,7 +198,8 @@ public struct PlanCheckState: Sendable, Equatable, Codable {
 
     /// The answer that holds for this limit of this reset.
     public func answer(for reset: LimitWeeks.EarlyReset) -> ResetAnswer.Value? {
-        resetAnswers?.last { $0.isFor(reset) && !$0.ended }?.value
+        ResetAnswer.value(in: resetAnswers ?? [], limit: reset.limit.key, before: reset.before,
+                          at: reset.at, window: reset.windowEnd != nil, former: reset.windowEnd?.formerEnd)
     }
 
     /// Ends each answer whose event has left the weeks read.

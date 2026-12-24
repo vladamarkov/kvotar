@@ -5,6 +5,10 @@ the line of their change.
 
 ## Unreleased
 
+- Plan Check keeps a conflicting saved Codex report from adding an extra week when readings show
+  the same allowance continued. Compare plans shows how many periods are available when the history
+  is short and returns to the verdict when you change the range.
+- Plan Check now counts the first reading of a new Codex week and keeps the last usable reading when a week disappears early.
 - History opens where you clicked: under the Kvotar icon, or level with the Kvotar window it was
   opened from, at the size you left it. Going back to History while it is open brings it forward
   as it was, on the period you picked. ⌘W closes it and ⌘Q quits Kvotar, and Plan Check opened from

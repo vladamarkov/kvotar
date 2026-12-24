@@ -316,3 +316,102 @@ final class PlanCheckCompareFitTests: XCTestCase {
         }
     }
 }
+
+extension PlanCheckCompareFitTests {
+    private func scrollView(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        for child in view.subviews {
+            if let scroll = scrollView(in: child) { return scroll }
+        }
+        return nil
+    }
+
+    private func scrollDown(_ w: Window, _ scroll: NSScrollView, to offset: CGFloat = 80) throws {
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        settle(w.window)
+        let title = try XCTUnwrap(w.placed.frames[.title])
+        let body = try XCTUnwrap(w.placed.frames[.body])
+        XCTAssertLessThan(title.maxY, body.minY)
+    }
+
+    private func checkTop(_ w: Window, _ scroll: NSScrollView, initial: CGRect) throws {
+        let title = try XCTUnwrap(w.placed.frames[.title])
+        let body = try XCTUnwrap(w.placed.frames[.body])
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 1)
+        XCTAssertEqual(title.minY, initial.minY, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(title.minY, body.minY)
+        XCTAssertLessThanOrEqual(title.maxY, body.maxY)
+    }
+
+    func testRangeChangeReturnsToTheTitleEvenWithIdenticalRows() throws {
+        let fixture = try PlanCheckCompareTests.codexPeriods(4)
+        let panel = fixture.panel
+        let vm = PlanCheckViewModel(tools: [.codex], selected: .codex, load: { _, _ in .panel(panel) },
+                                    save: { _, _, _ in }, copy: { _ in true }, clock: .fixed(fixture.result.asOf))
+        vm.seed(.codex, account: PlanCheckFixtures.codexKey, content: .available(panel))
+        vm.select(.codex)
+        vm.open(.comparison)
+        vm.setComparePercent(140)
+        let w = mount(vm, width: 470, height: 520)
+        defer { w.window.contentView = nil }
+        let scroll = try XCTUnwrap(scrollView(in: w.hosting))
+        let initial = try XCTUnwrap(w.placed.frames[.title])
+        let original = try XCTUnwrap(vm.compareSheet)
+        XCTAssertEqual(original.range, .eight)
+        XCTAssertEqual(original.limits.first?.rows.count, 4)
+        for range in [PlanComparison.Range.twelve, .eight] {
+            try scrollDown(w, scroll)
+            vm.setCompareRange(range)
+            settle(w.window)
+            let shown = try XCTUnwrap(vm.compareSheet)
+            XCTAssertEqual(shown.range, range)
+            XCTAssertEqual(shown.limits, original.limits)
+            XCTAssertEqual(shown.summaryTitle, original.summaryTitle)
+            XCTAssertEqual(shown.lead, original.lead)
+            XCTAssertEqual(shown.percent, 140)
+            try checkTop(w, scroll, initial: initial)
+            if range == .twelve { snapshot(w, "compare-four-of-twelve") }
+        }
+
+        let refreshed = try PlanCheckCompareTests.codexPeriods(5).panel
+        try scrollDown(w, scroll)
+        for change in [{ vm.setCompareRange(.eight) }, { vm.setComparePercent(150) },
+                       { vm.show(.codex, content: .available(refreshed)) }] {
+            change()
+            settle(w.window)
+            XCTAssertEqual(scroll.contentView.bounds.minY, 80, accuracy: 1)
+        }
+        XCTAssertEqual(vm.compareSheet?.percent, 150)
+        XCTAssertEqual(vm.compareSheet?.limits.first?.rows.count, 5)
+    }
+
+    func testRangeChangeReturnsToTheTitleWhenRowsShrinkWithDetailsOpen() throws {
+        let state = try XCTUnwrap(PlanCheckPreviews.state("compare-max-ultra", table: PlanCheckTestTable.load()))
+        let vm = state.viewModel
+        let w = mount(vm, width: 360, height: 540)
+        defer {
+            w.window.orderOut(nil)
+            w.window.contentView = nil
+        }
+        let scroll = try XCTUnwrap(scrollView(in: w.hosting))
+        let initial = try XCTUnwrap(w.placed.frames[.title])
+        let slider = try XCTUnwrap(sliders(in: w.hosting).first)
+        let price = try XCTUnwrap(vm.compareSheet?.price)
+        click(w, try XCTUnwrap(w.placed.frames[.detailsLink]))
+        XCTAssertNotNil(w.placed.frames[.details])
+        for range in [PlanComparison.Range.twelve, .four] {
+            try scrollDown(w, scroll, to: range == .four ? 600 : 80)
+            w.placed.frames[.details] = nil
+            vm.setCompareRange(range)
+            settle(w.window)
+            XCTAssertEqual(vm.compareSheet?.limits.first?.rows.count, range.rawValue)
+            XCTAssertEqual(vm.compareTarget, .plan("claude-ultra"))
+            XCTAssertEqual(vm.compareSheet?.price, price)
+            XCTAssertTrue(sliders(in: w.hosting).first === slider)
+            try checkTop(w, scroll, initial: initial)
+            XCTAssertNotNil(w.placed.frames[.details])
+            if range == .four { snapshot(w, "compare-narrow-four-details") }
+        }
+    }
+}
