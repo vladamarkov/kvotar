@@ -38,7 +38,7 @@ public enum EarlyLook {
             return (limits, lists)
         }
 
-        public struct Reading: Sendable, Equatable {
+        public struct Reading: Sendable, Hashable {
             /// Unix seconds; for an hourly maximum, the hour's start.
             public let at: Int
             public let percent: Double
@@ -156,6 +156,13 @@ public enum EarlyLook {
         public init(tool: Tool, id: PlanCheckLimit, points newPoints: [LimitWeeks.Point], older: Older,
                     planNow: String?, firstRun: Int, cut: Int, table: PlanTable?, current: String? = nil,
                     provenRefills: [Int] = []) {
+            self.init(tool: tool, id: id, points: newPoints, older: older, planNow: planNow, firstRun: firstRun,
+                      cut: cut, table: table, current: current, provenRefills: provenRefills, openings: [])
+        }
+
+        init(tool: Tool, id: PlanCheckLimit, points newPoints: [LimitWeeks.Point], older: Older,
+             planNow: String?, firstRun: Int, cut: Int, table: PlanTable?, current: String?,
+             provenRefills: [Int], openings: Set<Older.Reading>) {
             // Before the first run, and never one read after its own window's known reset.
             var kept: [Older.Reading] = []
             kept.reserveCapacity(older.readings.count)
@@ -182,7 +189,8 @@ public enum EarlyLook {
             eachIndex(readings.count) { i in
                 let r = readings[i]
                 entries.append(Entry(point: .init(at: r.at, percent: r.percent, reset: r.reset,
-                                                  spent: r.percent >= PlanCheckRules.fullPercent, run: -1 - i),
+                                                  spent: r.percent >= PlanCheckRules.fullPercent, run: -1 - i,
+                                                  opensWindow: openings.contains(r)),
                                      claim: claims[i], older: r))
             }
             for p in newPoints { entries.append(Entry(point: p, claim: p.at >= cut ? .counted : .otherTier, older: nil)) }

@@ -488,9 +488,14 @@ public enum PlanCheck {
         // older run-out of the 5-hour limit counts in its week), never left out.
         let olderWeekly = input.account.isUnidentified ? []
             : (input.older?.readings ?? []).filter { $0.percent.isFinite }.map(\.at)
-        let weeks = LimitWeeks.read(runs: runs, record: record, table: input.table,
-                                    tool: input.tool, asOf: input.asOf, windows: windows,
-                                    answers: state.resetAnswers ?? [], olderWeekly: olderWeekly)
+        let readings = LimitWeeks.Readings(runs: runs, record: record, tool: input.tool, now: now,
+                                          sources: windows, older: input.account.isUnidentified ? nil : input.older,
+                                          table: input.table)
+        PlanCheckHistory.prepareOlder(readings, plan: record, tool: input.tool, now: now,
+                                      table: input.table, memo: memo, reusing: previous)
+        let (weeks, olderResets) = LimitWeeks.evaluate(
+            readings, runs: runs, record: record, table: input.table, tool: input.tool, now: now,
+            answers: state.resetAnswers ?? [], olderWeekly: olderWeekly, older: memo.older?.value)
         if input.tool == .codex {
             state = state.endingResetAnswers(
                 before: weeks.accountWeeks.last?.start ?? now - PlanCheckRules.lookBackDays * 86_400)
@@ -500,17 +505,17 @@ public enum PlanCheck {
                                          shared: input.state.shared?.value ?? false)
         let held = Input(tool: input.tool, account: input.account, runs: input.runs,
                          table: input.table, asOf: input.asOf, calendar: input.calendar, state: state,
-                         firstOwnReading: input.firstOwnReading, older: input.older,
+                         firstOwnReading: input.firstOwnReading, older: readings.older,
                          windows: input.windows)
         var facts = Facts(input: held, runs: runs, now: now, record: record, weeks: weeks,
                           monthly: monthly, memo: memo, reusing: previous)
         // The record first: its coverage of older weeks counts in rule 8 like a new week's.
         let history = PlanCheckHistory(
-            weeks: weeks, runs: runs, account: input.account, tool: input.tool, plan: record,
-            asOf: input.asOf, older: input.older, timelines: facts.timelines, table: input.table,
+            weeks: weeks, runs: runs, tool: input.tool, plan: record,
+            asOf: input.asOf, timelines: facts.timelines, table: input.table,
             stops: facts.stops,
             onCredits: facts.weeklyRunOutsOnCredits, spendingCredits: facts.weeklyRunOutsSpendingCredits,
-            answer: held.answer, resetAnswers: state.resetAnswers ?? [], memo: memo, reusing: previous)
+            answer: held.answer, olderResets: olderResets, memo: memo, reusing: previous)
         facts.applicable = history.applicableLimits
         facts.history = history
         facts.olderWatched = history.completed.filter { row in
@@ -616,6 +621,7 @@ public enum PlanCheck {
                     // A model's own restart cuts off what came before it.
                     cut: max(settledCut, record.modelStarts[id] ?? Int.min),
                     table: input.table, current: record.row?.id,
+                    openings: id == .accountWeekly ? memo.older?.key.openings ?? [] : [],
                     provenRefills: weeks.earlyResets.compactMap {
                         $0.limit == id && $0.refillProven ? $0.at : nil
                     })
@@ -628,7 +634,7 @@ public enum PlanCheck {
                                                            planNow: older?.planNow),
                                               planNow: planNow, firstRun: key.firstRun, cut: key.cut,
                                               table: input.table, current: key.current,
-                                              provenRefills: key.provenRefills)
+                                              provenRefills: key.provenRefills, openings: key.openings)
                 memo.timelines[id] = (key, made)
                 return made
             }

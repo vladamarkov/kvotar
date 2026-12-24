@@ -572,3 +572,68 @@ final class CodexWindowEvidenceTests: PlanCheckTestCase {
         XCTAssertEqual(answered.conclusion, .fits)
     }
 }
+
+extension CodexWindowEvidenceTests {
+    func testSleepingThroughAReplacementKeepsItsUnreadWeek() async throws {
+        try await at(day, 20, week)
+        try await at(5 * day, 9, 5 * day + week)
+        try await report(start: 2 * day, end: 4 * day)
+        let result = try await read(6 * day)
+        let rows = result.compare(target: .custom(percent: 100), table: table).weeks
+            .filter { $0.limit == .accountWeekly }
+        XCTAssertEqual(rows.map(\.period.start), [time(2 * day), time(0)])
+        XCTAssertEqual(rows.map(\.use), [nil, 20])
+        XCTAssertEqual(result.weeklyHistory.open?.period.start, time(5 * day))
+    }
+
+    private typealias Source = LimitWeeks.WindowSource
+
+    private func spans(_ sources: [Source], readings: [(Int, Int)]) -> [LimitWeeks.WindowSpan] {
+        let points = readings.map { LimitWeeks.Point(at: $0.0, percent: 10, reset: $0.1, spent: false, run: 0) }
+        return LimitWeeks.windowSpans(sources: sources, points: points, limit: weekly, now: 500_000)
+    }
+
+    func testOnlyContradictedReportsDisappear() {
+        let due = 604_800, end = 300_000
+        let record = Source(start: 0, scheduledEnd: due, end: end, width: due, recorded: true)
+        let open = Source(start: 0, scheduledEnd: due, end: nil, width: due, recorded: true)
+        let report = Source(start: 100_000, scheduledEnd: due + 100_000, end: end, width: due)
+        let inner = Source(start: 100_000, scheduledEnd: due + 100_000, end: end - 3_600, width: due)
+        let next = Source(start: end, scheduledEnd: due + end, end: nil, width: due, recorded: true)
+        let watched = end - 12 * 3_600
+        for (last, kept) in [(watched, false), (watched - 1, true), (86_400, true), (end, true)] {
+            let result = spans([record, report, next], readings: [(last, due), (end, due + end)])
+            XCTAssertEqual(result.map(\.start), kept ? [0, 100_000, end] : [0, end])
+        }
+        let after = [(end - 3_600, due)]
+        XCTAssertEqual(spans([open, inner], readings: after).map(\.end), [due])
+        XCTAssertEqual(spans([open, inner], readings: [(end - 3_601, due)]).count, 2)
+        XCTAssertEqual(spans([record, inner], readings: [(end - 4 * 3_600, due)]).count, 1)
+        let own = [(150_000, report.scheduledEnd)] + after
+        XCTAssertEqual(spans([record, inner], readings: own).count, 2)
+        XCTAssertEqual(spans([record], readings: own).count, 2, "a reading creates its own window")
+        let short = Source(start: 260_000, scheduledEnd: due + 260_000, end: end, width: due)
+        for delta in [60, 61] {
+            XCTAssertEqual(spans([record, short], readings: [(260_000 + delta, due)]).count, delta == 60 ? 2 : 1)
+        }
+    }
+
+    func testReportGroupMustFitBeforeAnyWindowIsClipped() {
+        let due = 604_800
+        let record = Source(start: 0, scheduledEnd: due, end: 300_000, width: due, recorded: true)
+        let short = Source(start: 100_000, scheduledEnd: due + 100_000, end: 200_000, width: due)
+        let next = Source(start: 250_000, scheduledEnd: due + 250_000, end: 280_000, width: due)
+        let readings = [(290_000, due)]
+        XCTAssertEqual(spans([record, short, next], readings: readings).map(\.start), [0])
+        let earlier = Source(start: -1_000, scheduledEnd: due + 100_030, end: 210_000, width: due + 101_030)
+        XCTAssertEqual(spans([record, short, earlier], readings: readings).count, 2)
+        for end: Int? in [310_000, nil] {
+            let longer = Source(start: 100_030, scheduledEnd: due + 100_030, end: end, width: due)
+            for group in [[longer, short], [short, longer]] {
+                let result = spans([record, next] + group, readings: readings)
+                XCTAssertEqual(result.map(\.start), [0, 100_000])
+                XCTAssertEqual(result.last?.end, 200_000)
+            }
+        }
+    }
+}

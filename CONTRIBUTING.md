@@ -27,8 +27,9 @@ The pull request follows [.github/pull_request_template.md](.github/pull_request
 
 1. **Summary**: what changes and why. A short diff sketch or tree is fine when it says it better
    than prose.
-2. **Checks** for the final revision. Report `make check` and `make test` results. A docs-only
-   change runs `make check` alone. See [AGENTS.md](AGENTS.md#checks-during-development-and-before-delivery)
+2. **Checks** for the final revision. External contributors report `make check` and `make test`
+   results. A docs-only change runs `make check` alone.
+   See [AGENTS.md](AGENTS.md#checks-during-development-and-before-delivery)
    for when focused tests are enough during development.
 3. **Proof using synthetic data only**, saying what was and was not proven
    ([.github/pr-proof/README.md](.github/pr-proof/README.md)).
@@ -49,18 +50,18 @@ closed.
 
 ## Merging
 
-One branch and one pull request per change, squash-merged, so each pull request is one commit on
-`main`. The title says what is now true, in plain words, with no prefix. Before the merge, the
-`checks` run (`.github/workflows/checks.yml`) must be green and the branch up to date with `main`.
+External contributors use one branch and one pull request per change. Each pull request is
+squash-merged into one commit on `main`. The title says what is now true, in plain words, with
+no prefix. Before the merge, the `checks` run (`.github/workflows/checks.yml`) must be green
+and the branch up to date with `main`.
 
 The `checks` run needs a GitHub macOS machine. When none is free for 15 minutes GitHub cancels the
 run with no step run, and the check turns red although no test failed.
 `.github/workflows/rerun-dropped-checks.yml` reruns such a run by itself, up to ten attempts; after
 that, rerun it by hand. A run that failed a step is never rerun automatically.
 
-The maintainer may push a release bump, a changelog line or a docs repair straight to `main`; the
-`checks` run still runs on the push. Anything that changes code, a test or a spec page goes through
-a pull request.
+The maintainer may deliver their own changes directly to `main` at their discretion.
+Automated checks continue to run on every push to `main`.
 
 ## How a merged change reaches a release
 

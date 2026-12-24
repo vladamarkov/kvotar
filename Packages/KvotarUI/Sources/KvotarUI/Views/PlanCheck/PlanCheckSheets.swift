@@ -50,9 +50,9 @@ struct PlanCheckCompareSheetView: View {
     /// Pictures and tests open `Details` from the start.
     var detailsOpen = false
     /// The fit test's probe: where the slider, the range selector, the scrolling body, the
-    /// Details link, the open Details and each row's label were placed.
+    /// verdict title, Details link, the open Details and each row's label were placed.
     var placed: ((Part, CGRect) -> Void)? = nil
-    enum Part: Hashable { case slider, ranges, body, detailsLink, details, label(String) }
+    enum Part: Hashable { case slider, ranges, body, title, detailsLink, details, label(String) }
     @State private var optionsOpen = false
     @State private var detailsToggled = false
 
@@ -68,9 +68,12 @@ struct PlanCheckCompareSheetView: View {
                 .padding(.vertical, 12)
             Rectangle().fill(Theme.borderLight).frame(height: 1)
             if scrolls {
-                ScrollView { content }
-                    .frame(minHeight: 100, idealHeight: 400)
-                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.body, $0) }
+                ScrollViewReader { proxy in
+                    ScrollView { content.id(Part.body) }
+                        .onChange(of: sheet.range) { proxy.scrollTo(Part.body, anchor: .top) }
+                        .frame(minHeight: 100, idealHeight: 400)
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.body, $0) }
+                }
             } else {
                 content
             }
@@ -122,6 +125,7 @@ struct PlanCheckCompareSheetView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(sheet.summaryTitle).font(.system(size: 13, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { placed?(.title, $0) }
                 if let lead = sheet.lead {
                     Text(lead).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -155,8 +159,11 @@ struct PlanCheckCompareSheetView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             verdict
-            Text(sheet.rowsTitle).font(.system(size: 13, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(sheet.rowsTitle).font(.system(size: 13, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                availability(sheet.availability.shared)
+            }
             legend
             ForEach(sheet.limits, id: \.limit) { limit in limitView(limit) }
             if let options, !options.options.isEmpty {
@@ -271,12 +278,20 @@ struct PlanCheckCompareSheetView: View {
             ?? (sheet.selected == PlanCheckDisplay.Compare.currentName ? nil : .custom(percent: sheet.percent))
     }
 
+    @ViewBuilder private func availability(_ line: String?) -> some View {
+        if let line {
+            Text(line).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     /// Rows of at least 24 pt: 12 pt dates and values, 8 pt rails; a missing or unprojected value
     /// has no rail. Below 480 pt notes go under the row.
     private func limitView(_ limit: PlanCheckCompareSheet.Limit) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(limit.name).font(.system(size: 13, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
+            availability(sheet.availability.byLimit[limit.limit])
             if let note = limit.note {
                 Text(note).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -42,11 +42,11 @@ final class QuotaWindowController: NSObject, NSWindowDelegate, QuotaSurface {
 
     var isVisible: Bool { window?.isVisible == true }
 
-    /// What Plan Check opens against while this window shows (ruling 31 b): it closes as Plan
-    /// Check opens, so Plan Check takes its place, level with it. Nil when it is not up.
-    var planCheckAnchor: PlanCheckPlacement.Anchor? {
+    /// What a window opened from this one opens against (Plan Check, ruling 31 b; History): level
+    /// with it and centred on it. Nil when it is not up.
+    var windowAnchor: WindowPlacement.Anchor? {
         guard let window, window.isVisible, let screen = window.screen else { return nil }
-        return PlanCheckPlacement.Anchor(source: .kvotarWindow, frame: window.frame, screen: screen.visibleFrame)
+        return WindowPlacement.Anchor(source: .window, frame: window.frame, screen: screen.visibleFrame)
     }
 
     func open(_ destination: QuotaDestination) {
