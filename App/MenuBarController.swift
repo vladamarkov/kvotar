@@ -14,7 +14,7 @@ import KvotarUI
 /// Since STEP_204 the controller is also the **popover half of `QuotaSurface`**: it opens and
 /// closes the popover on the presenter's instruction and never decides which surface a caller
 /// gets. Its context-menu builder has a second door — the quota window's `⋯` button calls the
-/// same `contextMenu()`, so the §1a inventory cannot drift between them.
+/// same `contextMenu(from:)`, so the §1a inventory cannot drift between them.
 @MainActor
 final class MenuBarController: QuotaSurface {
     private let statusItem: NSStatusItem
@@ -76,9 +76,11 @@ final class MenuBarController: QuotaSurface {
     var onSaveDiagnostics: (() -> Void)?
     /// Shows the visible, time-limited consent flow (or turns an active window off immediately).
     var onConfigureExtendedDiagnostics: (() -> Void)?
-    /// Opens the History window (STEP_109). Injected by the AppDelegate, which owns the window
-    /// controller — the menu-bar controller stays window-free (composition-root rule).
-    var onOpenHistory: (() -> Void)?
+    /// Opens the History window (STEP_109), told which door built the menu: History opens against
+    /// the status item from the right-click, and against the Kvotar window from its `⋯`. Injected
+    /// by the AppDelegate, which owns the window controller — the menu-bar controller stays
+    /// window-free (composition-root rule).
+    var onOpenHistory: ((MenuDoor) -> Void)?
     /// Re-opens the first-run window (UI Spec Part 3 §3a, STEP_143). Injected by the AppDelegate,
     /// which owns the window controller.
     var onOpenWelcome: (() -> Void)?
@@ -300,7 +302,7 @@ final class MenuBarController: QuotaSurface {
     /// left-click popover toggling.
     private func showContextMenu() {
         if popover.isShown { popover.performClose(nil) }
-        statusItem.menu = contextMenu()
+        statusItem.menu = contextMenu(from: .statusItem)
         statusItem.button?.performClick(nil)
         statusItem.menu = nil
     }
@@ -313,7 +315,9 @@ final class MenuBarController: QuotaSurface {
     ///
     /// Closing the popover is deliberately *not* here: the `⋯` door hangs its menu off a window
     /// that must stay up while the menu tracks.
-    func contextMenu() -> NSMenu {
+    ///
+    /// `door` is where the menu was opened, carried by `History…` so the window opens against it.
+    func contextMenu(from door: MenuDoor) -> NSMenu {
         onContextMenuWillOpen?()
         let menu = NSMenu()
 
@@ -445,9 +449,10 @@ final class MenuBarController: QuotaSurface {
 
         // History… (STEP_109): the last 30 days of the local corpus, in its own window. The
         // ellipsis is the macOS convention for an action that opens something.
-        let history = NSMenuItem(title: "History…", action: #selector(openHistory),
+        let history = NSMenuItem(title: "History…", action: #selector(openHistory(_:)),
                                  keyEquivalent: "")
         history.target = self
+        history.representedObject = door
         menu.addItem(history)
 
         // Save Diagnostics… (UI Spec Part 3 §1a, D-47). Ships in **both** channels — it is the
@@ -536,8 +541,8 @@ final class MenuBarController: QuotaSurface {
         onConfigureExtendedDiagnostics?()
     }
 
-    @objc private func openHistory() {
-        onOpenHistory?()
+    @objc private func openHistory(_ sender: NSMenuItem) {
+        onOpenHistory?(sender.representedObject as? MenuDoor ?? .statusItem)
     }
 
     @objc private func openWelcome() {
@@ -592,13 +597,19 @@ final class MenuBarController: QuotaSurface {
 
     var isVisible: Bool { popover.isShown }
 
-    /// What Plan Check opens against while the popover shows (ruling 31 a): the status item's
-    /// frame and its display's usable frame, read before the popover closes. Nil when it is not up.
-    var planCheckAnchor: PlanCheckPlacement.Anchor? {
-        guard popover.isShown, let button = statusItem.button, let window = button.window,
+    /// What a window opened from the popover opens against (Plan Check, ruling 31 a; History's
+    /// footer): the status item, read before the popover closes. Nil when the popover is not up.
+    var popoverAnchor: WindowPlacement.Anchor? {
+        popover.isShown ? statusItemAnchor : nil
+    }
+
+    /// The status item's frame and its display's usable frame, popover shown or not: what History
+    /// opens against from the right-click menu. Nil when the item has no window on a display.
+    var statusItemAnchor: WindowPlacement.Anchor? {
+        guard let button = statusItem.button, let window = button.window,
               let screen = window.screen else { return nil }
         let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
-        return PlanCheckPlacement.Anchor(source: .menuBarItem, frame: frame, screen: screen.visibleFrame)
+        return WindowPlacement.Anchor(source: .menuBarItem, frame: frame, screen: screen.visibleFrame)
     }
 
     /// Opens the popover on `destination`. A `.setup` card is transient — the next ordinary open

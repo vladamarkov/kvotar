@@ -28,7 +28,7 @@ The maintainer's rulings, 19 and 20 December 2026.
 2. **One page.** No tabs, no modes, no hover cards, no drill-down, no links between parts of the
    page. The one picture is the day squares of 16 below.
 3. **One switch:** `7 days`, `30 days`, `12 months`. Rolling, not calendar weeks or months. It
-   opens on `30 days`.
+   opens on `30 days` from closed; a return to a window still open keeps its period.
 4. **Claude and Codex side by side,** one column each. Nothing is added up across the two tools.
 5. **A headline, then two tables:** Limits, then Work. The headline comes from limits when
    something happened and from work when nothing did.
@@ -117,8 +117,31 @@ Every string of the page comes typed from the display model (`HistoryPage`, buil
 
 - **One window per process, made on first open.** `AppDelegate` builds one
   `HistoryWindowController` at launch; the window itself is made on the first `show`, and every
-  later open brings the same window forward. Both doors, the menu item `History…` and the popover's
-  `History ›` footer, call the same `show`.
+  later open brings the same window forward. Every door, the menu item `History…` and the
+  `History ›` footer, calls the same `show(from:)`.
+- **Where it opens.** The rules agreed for Plan Check on 19 December
+  ([plan-check-v2.md](plan-check-v2.md#implementation-status), "Where the window opens"), through the same
+  `WindowPlacement`. From closed, History opens at its remembered size, on `30 days`, against the
+  surface the click came from, whose frame is read before that surface closes:
+  - the footer in the popover: centred under the Kvotar icon, 32 pt below the menu bar, on that
+    display;
+  - the footer in the standalone Kvotar window, which closes: level with that window and centred
+    on it;
+  - `History…` from the icon's right-click menu: under the icon, as from the popover;
+  - `History…` from the Kvotar window's `⋯`: level with that window and centred on it. A menu
+    `History…` leaves the Kvotar window open; only the footer closes the surface it is in;
+  - nothing to open against: centred on the main display.
+
+  It is always inside the usable screen: moved first, shrunk only where it cannot fit. Open or
+  minimised (the page is open until the window closes, so also while minimised), any door restores
+  it and raises it where it is, on any display: the period, the held pages and the scroll stay. A
+  return does not restart the page, and fresh pages are not read again; the focus it brings still
+  does what any focus does (below): it checks the local day, tries again a page that could not be
+  read and lets stale pages refresh. Only when no draggable piece of its title bar is on a display (its display
+  was unplugged, say) is it placed again as from closed, still keeping its period and pages.
+- **Keys.** While History is key, ⌘W closes it and ⌘Q quits Kvotar: an accessory app has no menu
+  bar of its own to give them. Every other key, ⌘ with another modifier, and any key pressed in
+  another window or a Plan Check sheet pass untouched (`HistoryWindowController.keyAction`).
 - **Kvotar stays an accessory app.** The controller never changes the activation policy; it
   activates the app and makes the window key. Reason: a regular policy would grow a Dock icon and
   an app menu for a window that needs neither.
@@ -157,7 +180,8 @@ Every string of the page comes typed from the display model (`HistoryPage`, buil
   pages stay on screen and are read again quietly, keeping the reader's scroll position. A page
   read on another local day is stale (the day is compared, never ordered); one already read on the new day is not, however often the
   day is checked (on wake, at midnight, on a clock or zone change and on focus). A focus with fresh
-  pages reads nothing.
+  pages reads nothing, and neither does a return to the open window through a door: it is no new
+  open, only a focus.
 - **Closing stops the window's work.** The running read is cancelled and its result dropped, and
   nothing is read while the window is closed. A cancelled read stops at its next step: before
   each tool's limits read, each work read and the pricing, between attempts, and while it waits on
@@ -176,13 +200,20 @@ Every string of the page comes typed from the display model (`HistoryPage`, buil
   its cells say it was not read; the stop record's start among them, which leaves the stops unread
   and the rest shown. Otherwise it is read again, up to four times, then nothing new is
   shown (`HistoryReportReader.pageFacts`).
-- **Size.** It opens at 860 × 640 pt and keeps the size and place it was left at, under a new
-  saved-frame name (`Kvotar.HistoryPage`) so the frame the earlier window saved is ignored once. The
+- **Size.** It opens at 860 × 640 pt the first time and then keeps the size it was left at, across
+  closes and launches, under a new saved-frame name (`Kvotar.HistoryPage`) so the frame the earlier
+  window saved is ignored once. Only the size is used; the place is not remembered (above). The
   smallest is 560 × 420 pt of content, title bar not counted, also after a resize or a smaller saved
-  frame; there every line wraps inside its cell and nothing is cut short. The content, header
+  frame; there every line wraps inside its cell and nothing is cut short. The one exception is a
+  display whose usable frame cannot hold the minimum: there the window takes the display's size, a
+  resize stops on each axis at what that display holds (a drag of one edge never pushes the other
+  axis past it), and the next open from closed on a display that holds it grows it back to at least
+  the minimum. The content, header
   included, is at most 960 pt wide and centred. Under the header the whole page scrolls as one.
-- **The Plan Check link** opens the Plan Check window in its ordinary opening. History stays open
-  behind it.
+- **The Plan Check link** opens Plan Check over History: from closed, level with the History window
+  and centred on it; an open or minimised Plan Check is raised where it is, its page, sheet and
+  draft kept. History stays open behind it either way, and no quota surface is closed: the link
+  does not go through the popover's Plan Check opener.
 
 ## Whose history it is
 
@@ -225,8 +256,9 @@ Every string of the page comes typed from the display model (`HistoryPage`, buil
   the page is read at midnight exactly. Reason: a period of 30 × 24 hours touches 31 dates, and
   the page would then say `31 active days` under `30 days`.
 - **Dates shown once,** in the eyebrow: `Last 30 days · Nov 20 – Dec 19, 2026`.
-- **Every ordinary open starts on `30 days`,** from the menu item and from the popover's footer
-  alike. A focus keeps the period. The choice is not saved.
+- **Every open from closed starts on `30 days`,** from the menu item and from the footer alike. A
+  return to a window still open or minimised keeps the period, and so does a focus. The choice is
+  not saved.
 - **The switch moves at once.** A held page swaps in at once, without dimming. A page not held
   yet: the page on screen stays, drawn at 45 % opacity, with a small progress mark beside the switch,
   until it lands. Meanwhile the dimmed page is hidden from VoiceOver; the switch stays readable and
@@ -736,7 +768,6 @@ The popover's footer label became `History ›`, which settled the open label ru
 | The shown page's place at the next midnight | After a refresh in which the shown page went last, the worker can go idle still marking that refresh done; at the next midnight `30 days` is then read before the shown page, which keeps yesterday's dates until its turn | Clear the mark when the queue drains |
 | An open month read in its first seconds | A Codex monthly reading taken seconds after midnight on the first, with a reset seconds later, rounds to the month's start and is dropped; with no other reading the page can say `Kvotar has no limit readings for these dates.` | Check the monthly readings of the runs before grouping them by the rounded reset |
 | Only the live account's history is shown | A remembered account's history is kept and shown nowhere; the `Changes` row is the only trace of it | Proposals, each its own decision: an account picker in History; a "last seen" line for an inactive account ([product scope](product-scope.md#known-gaps)) |
-| No ⌘W in the History window | The status window wires ⌘W and ⌘Q by hand because an accessory app has no app menu (`QuotaWindowController.installKeyMonitor`); the History controller wires nothing. Whether ⌘W closes History is untested | Check by hand; if it does nothing, add the same scoped key monitor |
 | Live diagnostics can read the live database | With `KVOTAR_LIVE=1`, Core `LiveDiagnostics` opens `SQLiteStore.defaultPath()` in several tests, and `ExplanationLiveDiagnostics` falls back to it before copying the file | Require an explicit database copy in every live test, opened read-only without migrations (`SQLiteStore.openReadOnly`) |
 
 ## How it was built
@@ -842,8 +873,9 @@ held half of the window. No step added a network request, a migration or a comma
 
 ## Code and tests
 
-App: `App/HistoryWindowController.swift`; `App/AppDelegate.swift` (the History wiring);
-`App/MenuBarController.swift` (`onOpenHistory`); `App/PollCoordinator.swift` (`historyPage`).
+App: `App/HistoryWindowController.swift`; `App/PlanCheckPlacement.swift` (`WindowPlacement`, shared
+with Plan Check); `App/AppDelegate.swift` (the History wiring); `App/MenuBarController.swift`
+(`onOpenHistory`, `statusItemAnchor`); `App/PollCoordinator.swift` (`historyPage`).
 
 Core, under `Packages/KvotarCore/Sources/KvotarCore/`: `History/HistoryLimitFacts.swift`,
 `History/HistoryLimitWindows.swift`, `History/HistoryWorkFacts.swift`,

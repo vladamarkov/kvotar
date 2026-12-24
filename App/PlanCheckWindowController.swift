@@ -18,7 +18,7 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
     /// Whether the window is open or minimised; tests answer for a window never put on screen.
     private let isOpen: @MainActor (NSWindow) -> Bool
     /// The displays' usable frames, read at each open; tests pass synthetic ones.
-    private let screens: @MainActor () -> PlanCheckPlacement.Screens
+    private let screens: @MainActor () -> WindowPlacement.Screens
     /// The saved frame's name; tests pass their own so the app's saved size is never touched.
     private let autosaveName: String
     /// Where the one-time size change is recorded; tests pass their own.
@@ -38,7 +38,7 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
              window.makeKeyAndOrderFront(nil)
          },
          isOpen: @escaping @MainActor (NSWindow) -> Bool = { $0.isVisible || $0.isMiniaturized },
-         screens: @escaping @MainActor () -> PlanCheckPlacement.Screens = PlanCheckWindowController.currentScreens,
+         screens: @escaping @MainActor () -> WindowPlacement.Screens = PlanCheckWindowController.currentScreens,
          autosaveName: String = PlanCheckWindowController.frameAutosaveName,
          defaults: UserDefaults = .standard) {
         self.viewModel = viewModel
@@ -51,10 +51,7 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    static func currentScreens() -> PlanCheckPlacement.Screens {
-        let all = NSScreen.screens.map(\.visibleFrame)
-        return PlanCheckPlacement.Screens(main: NSScreen.main?.visibleFrame ?? all.first ?? .zero, all: all)
-    }
+    static func currentScreens() -> WindowPlacement.Screens { .current() }
 
     var windowForTesting: NSWindow? { window }
 
@@ -70,10 +67,10 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
     /// are. A minimised window is restored before it is brought forward.
     ///
     /// Where it opens (ruling 31): a closed window keeps its size and opens against `anchor`, the
-    /// surface the click came from (`PlanCheckPlacement`); an open or minimised one is raised where
+    /// surface the click came from (`WindowPlacement`); an open or minimised one is raised where
     /// it is, on any display, unless no draggable piece of its title bar is on one, when it is
     /// placed again.
-    func show(tool: Tool? = nil, from anchor: PlanCheckPlacement.Anchor? = nil) {
+    func show(tool: Tool? = nil, from anchor: WindowPlacement.Anchor? = nil) {
         let window = self.window ?? makeWindow()
         self.window = window
         let wasOpen = isOpen(window)
@@ -82,8 +79,8 @@ final class PlanCheckWindowController: NSObject, NSWindowDelegate {
         }
         if window.isMiniaturized { window.deminiaturize(nil) }
         let screens = self.screens()
-        if !wasOpen || !PlanCheckPlacement.isReachable(window.frame, screens: screens.all) {
-            window.setFrame(PlanCheckPlacement.frame(anchor: anchor, mainScreen: screens.main,
+        if !wasOpen || !WindowPlacement.isReachable(window.frame, screens: screens.all) {
+            window.setFrame(WindowPlacement.frame(anchor: anchor, mainScreen: screens.main,
                                                      size: window.frame.size), display: false)
         }
         present(window)
