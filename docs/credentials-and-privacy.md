@@ -29,7 +29,8 @@ reads both credentials and never changes them.
 
 ### Claude app (optional)
 
-If Claude Code's credential is positively absent and the installed Claude app has an OAuth cache,
+If Claude Code's credential is positively absent, or readable but past its own expiry, and the
+installed Claude app has an OAuth cache,
 **Connect Claude app** can request macOS access to its `Claude Safe Storage` key. Only that click
 (or the permission Retry action) may prompt. Launch, wake, Re-check, notifications, timers and
 diagnostics never authorize a dialog. Denial is remembered until you click again.
@@ -43,8 +44,10 @@ conditional on the grant, Keychain item and Kvotar signing identity remaining un
 
 Only a digest of the verified identity, connection intent and permission/reconnect flags are
 saved in Kvotar settings. A changed account stops the source until **Connect again**, which adds
-an identity-free history marker. An expired CLI token never starts an app connection. The
-[decision record](decisions/0005-claude-app-consent.md) describes this one prompt-policy exception.
+an identity-free history marker. An expired CLI token lets you connect, but never starts
+a connection on its own. You then see the Claude app account's quota, which may be a different
+account from the one Terminal uses. The [decision record](decisions/0005-claude-app-consent.md)
+describes this one prompt-policy exception.
 
 ### Codex
 

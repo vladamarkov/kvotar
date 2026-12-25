@@ -208,7 +208,7 @@ reconnecting, unknown, idle, the stale row) are grey.
 | 0d | … otherwise | `Last reading at [clock].` (grey) | `Waiting for a fresh reading` |
 | 1 | Monthly layout (a monthly meter and no primary value) | The monthly family: [credits](credits-and-monthly-limits.md#the-hero-and-its-lines) | |
 | 2 | State Spend control | `Spend limit reached` | `—` |
-| 3 | No primary value (Null window, or the primary is unknown): sign-in expired | `Claude sign-in expired — open Claude Code to reconnect.` (grey) | `—` |
+| 3 | No primary value (Null window, or the primary is unknown): sign-in expired | `Claude Code sign-in expired. Run Claude Code in Terminal.` (grey) | `—` |
 | 3a | … polls refused | `Reconnecting…` (grey) | `—` |
 | 3b | … the window expired while stale, or rule W retracted it | `—` (grey) | `—` |
 | 3c | … otherwise (a fresh provider-null window) | `No active session` (Claude) / `No active window` (Codex) | `—` |
@@ -253,9 +253,10 @@ Why each rule:
 - **The stale header says when it last knew, and nothing about now** (rows 0c–0d): no forecast,
   neutral ink. The more specific conditions keep their own lines, and a confirmed block stays
   ahead of reconnecting and sign-in-expired copy. The monthly layout keeps its own stale grammar.
-- **Sign-in expired names its fix.** Waiting cannot repair it; only Claude Code renews the
-  sign-in. It wins over `Reconnecting…`, which promises a recovery by waiting. Neither says why
-  the reading is old ([the copy rule](display-semantics.md#the-copy-rule-no-polling-words)).
+- **Sign-in expired names its fix.** Waiting cannot repair it; only Claude Code run in Terminal
+  renews the sign-in. The Claude app is offered on [its own card](popover.md#claude-app-connection),
+  never on this line. It wins over `Reconnecting…`, which promises a recovery by waiting. Neither
+  says why the reading is old ([the copy rule](display-semantics.md#the-copy-rule-no-polling-words)).
 - **`No active session` is a claim, so it is withdrawn when it may be false**: after an expiry
   seen only while stale, or when local work proves a window open
   ([rule W](quota-readings.md#retracting-a-falsified-not-started-claim-rule-w)). The unknown form

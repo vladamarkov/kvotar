@@ -1430,7 +1430,7 @@ public enum DisplayFormatter {
     /// Null-window / idle placeholders carry a `—` detail line. `stale` drives the D-30
     /// dollarless degrade on the accruing detail (the verdict itself survives staleness, R33-1).
     /// The null branch forks on `freezeReason` (REV-37 — STEP_41; REV-41/D-38 — STEP_49): a
-    /// `.credentialExpired` freeze reads "Claude sign-in expired — open Claude Code to reconnect.";
+    /// `.credentialExpired` freeze reads "Claude Code sign-in expired. Run Claude Code in Terminal.";
     /// a `.rateLimited` freeze reads "Reconnecting…"; an expired-on-stale or D-26-obsolete null
     /// reads the unknown `—`; a fresh provider-null keeps "No active session" / "No active window"
     /// — which since REV-80 / D-101 is Claude Enterprise's absent `five_hour` and Codex both-null
@@ -2151,7 +2151,7 @@ public enum DisplayFormatter {
         // Stale (D-35): the kept percent is a *lower bound* for the whole month — quota is
         // monotone within the period — but a pace projected from stale data would be a
         // confident claim, so the forecast rows are unreachable from here. Line 1 names the
-        // freeze (D-33 / D-38): "Claude sign-in expired…" for `.credentialExpired`, "Reconnecting…"
+        // freeze (D-33 / D-38): "Claude Code sign-in expired…" for `.credentialExpired`, "Reconnecting…"
         // for a rate-limited freeze — session-state honesty, never "throttled"/"rate limited"
         // (§1.4/§10 copy ban).
         if let staleAsOf {

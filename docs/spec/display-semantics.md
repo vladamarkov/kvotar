@@ -219,7 +219,7 @@ one meaning.
 | `—` | Popover rows, facts and verdict lines | This value is missing | `otherLimitRow`, `headerVerdict` |
 | `No active session` / `No active window` | Popover verdict (Claude / Codex) | The provider says no window is open | `headerVerdict` |
 | `Reconnecting…` | Popover verdict, grey | Kvotar cannot read the account right now | `headerVerdict` |
-| `Claude sign-in expired — open Claude Code to reconnect.` | Popover verdict, grey | The Claude sign-in has lapsed; waiting will not fix it | `headerVerdict` |
+| `Claude Code sign-in expired. Run Claude Code in Terminal.` | Popover verdict, grey | The Claude sign-in has lapsed; waiting will not fix it | `headerVerdict` |
 | `Measuring…` | Popover verdict | The burn cannot be measured yet, so nothing is claimed about pace | `headerVerdict` |
 | `––`, `—`, `no data yet`, `no active window`, `no window open` | CLI human column | No percent; no reset; never read; no window; window not started | `CLIFormat.percent`, `CLIFormat.detail` |
 

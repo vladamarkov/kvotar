@@ -142,8 +142,10 @@ diagnostics details, including how to remove Kvotar's data.
 
 ## Help
 
-**Claude sign-in expired?** Open Claude Code so it can renew its own sign-in. If Claude Code asks
-you to sign in again, do that there. Kvotar picks up the renewed credential on a later check.
+**Claude Code sign-in expired?** Run Claude Code in Terminal so it can renew its own sign-in. If it
+asks you to sign in again, do that there. Kvotar picks up the renewed credential on a later check.
+If Kvotar offers **Connect Claude app**, you can use that instead to see the quota of the account
+signed in to the Claude app.
 
 **Looking for settings or the welcome walkthrough?** Right-click the menu-bar item. In the
 Kvotar window, the **⋯** button opens the same menu. Choose **Welcome to Kvotar…** to revisit the

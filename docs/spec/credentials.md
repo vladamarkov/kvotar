@@ -127,9 +127,15 @@ its gate and diagnostics. It reads only app metadata, a bounded (8 MB) byte sear
 names, and capped (1,000 visited entries) session-folder counts without following symlinks. An
 error is unknown, never zero. No value is decoded by the detector.
 
-Connect requires exit 44, `/Applications/Claude.app`, and a config cache marker. Present but
-undecodable CLI output still follows its existing behavior, but never enables this gate. The click
-checks it again before access. Expired, denied and unreadable CLI items do not enable connection.
+Connect requires `/Applications/Claude.app`, a config cache marker, and a Claude Code item that is
+missing (exit 44) or decodable and past its own `expiresAt`. A missing `expiresAt` never counts as
+expired. Present but undecodable CLI output still follows its existing behavior, but never enables
+this gate; nor do denied and unreadable items. The click checks it all again before access, so a
+token renewed since the offer stops there.
+
+An expired item is kept apart from a missing one (`ClaudeAppConnection.codeExpired`): the poll still
+ends as credential expired and the tool stays detected. It enables the first Connect and the
+permission Retry only, not Connect again, and a Retry beside it stops if the app's account changed.
 
 `ClaudeAppSafeStorage` reads service `Claude Safe Storage`, account `Claude Key`. Only Connect/Retry
 allows interaction. A shared lock protects the interactive read and background get-flag / disable /
@@ -167,7 +173,8 @@ when Connect returns ([polling](polling.md#claudes-secondary-calls)).
 
 A valid CLI credential beside an existing connection wins only after its profile verifies the
 same account and organization. A mismatch or unverifiable identity leaves the app source in use
-with an explanation. An expired CLI token is not profile-checked and changes nothing. Quitting
+with an explanation. An expired CLI token is not profile-checked and leaves the connected app in
+use; with no connection it only offers Connect. Quitting
 Claude.app does not disconnect; presence checks inspect files, not its running process.
 
 The ordered states and actions are on [popover](popover.md#claude-app-connection).
@@ -307,7 +314,6 @@ The rules are in [AGENTS.md](../../AGENTS.md#the-four-safety-rules). In this cod
 | The rotated token after a 401/403 is not expiry-checked | The one retry sends the re-read token without the gate. It sends a request; it never refreshes. Already stated in decision 0001 and the privacy doc | Run the gate on the re-read credential before the retry, with a test |
 | The `security` call has no time limit | `waitUntilExit` blocks the Claude adapter until the tool exits; behaviour on a locked login keychain is not recorded | Treat a timeout as "could not look", with a test; check the locked case on a test account. Never add a path that can show a dialog |
 | Direct Keychain reads now checked | `make check` restricts `SecItemCopyMatching` and interaction-control calls to `ClaudeAppSafeStorage`; writes remain banned | Covered by issue #26 |
-| Expired at launch with nothing restored shows the idle card | Before the first success, with no restored reading, `PollCoordinator` calls `applyUnavailable`, which carries no reason, so the sign-in-expired line does not appear, although decision 0001 says the app shows that the sign-in expired. Read in the code, not checked in the running app | The display-semantics owner decides; likely pass the reason to the idle card, with a test |
 | Provider tests miss two paths | No decode-failure test in the Claude provider, and its test does not assert `expiresAt` | Add with the decode fix above |
 | Fixed Codex path | `auth.json` is always read from `~/.codex/`. Codex lets a user move its home folder (`CODEX_HOME`); Kvotar does not follow it. Not checked against a real install | Decide whether to support it; if so, read the variable the way Codex does, with a test |
 | Stale code comments | Inaccessible Keychain read as absent: `ClaudeTokenProvider.credential`, `AdapterHealth.setupRequired`. A re-auth ask that does not exist: `AdapterHealth.reauthRequired`, `headerVerdict`. Sign-in-expired copy described wrongly: `AdapterHealth.credentialExpired`, the `credentialExpired` catch in `PollCoordinator`. "Unparseable" expiry decodes to nil: `KeychainTokenProvider`, `ClaudeCredential.expiresAt`. A fast clock never blocks: `ClaudeAccountAdapter.credentialSkewTolerance`. | Fix with the next change to each file |

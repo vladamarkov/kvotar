@@ -167,7 +167,8 @@ public struct PopoverView: View {
                                  projectsExpanded: vm.projectsExpanded(.claude),
                                  onExpandProjects: { vm.expandProjects(tool: .claude) },
                                  planCheckLine: vm.planCheckLine(.claude),
-                                 onOpenPlanCheck: { vm.openPlanCheck() })
+                                 onOpenPlanCheck: { vm.openPlanCheck() },
+                                 idleDetail: DisplayFormatter.claudeIdleDetail(vm.claudeAppConnection))
         case .codex:
             CodexPopoverContent(state: vm.codexState, deltaLine: vm.deltaLines[.codex],
                                 onDismissDeltaLine: { vm.dismissDeltaLine(.codex) },

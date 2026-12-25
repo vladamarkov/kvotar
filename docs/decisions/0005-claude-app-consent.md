@@ -21,8 +21,14 @@ promise about every app version or chat-only sign-in.
 
 ## Accepted behavior
 
-- Connect requires the CLI reader's exit 44, the installed app, and a cache key-name marker in
-  its config. Errors and decode failures are not absence. The click rechecks the gate.
+- Connect requires the installed app, a cache key-name marker in its config, and a Claude Code item
+  that is either missing (the CLI reader's exit 44) or decodable and past its own token's expiry
+  (issue [#47](https://github.com/vladamarkov/kvotar/issues/47)). A token with no expiry is not
+  expired. Errors and decode failures are neither. The click rechecks the gate, so a token renewed
+  since the offer stops it before any `Claude Safe Storage` read.
+- An expired item allows the first Connect and the permission Retry only. It never connects on its
+  own, never offers Connect again after an account change, and a Retry beside it never moves to
+  another account. Expired stays separate from missing: Claude Code still counts as detected.
 - A shared lock serializes interactive and suppressed reads. Background reads save the process
   interaction flag, disable it, read, and restore it; failure to get or disable means no read.
   LAContext/UIFail are additional protection, not the guarantee for file-based Keychain ACLs
@@ -34,9 +40,9 @@ promise about every app version or chat-only sign-in.
   profile-scoped and unexpired; V2 shadows V1, including deletions. Multiple organizations stop
   selection. Client/scope suitability ranks before expiry. A changing config invalidates the read.
 - Profile proof binds account and organization before first usage and on candidate changes.
-  Existing CLI credentials win only after same-identity verification; expired CLI credentials
-  never trigger a new Desktop connection. Changed Desktop identity stops the source until an
-  explicit Connect again. The durable binding is a digest, never a token or a key.
+  Existing CLI credentials win only after same-identity verification. An expired CLI credential
+  yields to a connected app and never connects one without the click. Changed Desktop identity
+  stops the source until an explicit Connect again. The durable binding is a digest, never a token or a key.
 - An explicit rebind records one `account_rebound` history event and clears transient
   forecast/account caches. The event holds no binding identity; since Claude accounts were
   tracked ([0006](0006-accounts.md)) it names the arrived account's key, the digest a switch
@@ -46,7 +52,8 @@ promise about every app version or chat-only sign-in.
 ## Non-goals
 
 No cookies, session keys, credential or ACL writes, token renewal, own login, multiple organizations,
-Claude app local attribution, or connection as a remedy for expired Claude Code credentials.
+or Claude app local attribution. Connecting beside an expired Claude Code sign-in shows the Claude
+app account's quota; it does not repair that sign-in.
 
 ## Required tests
 
@@ -64,4 +71,4 @@ to the previous not-detected card.
 
 ## Status
 
-Accepted, 2026-10-17, issue #26.
+Accepted, 2026-10-17, issue #26. Amended for expired Claude Code credentials, issue #47.

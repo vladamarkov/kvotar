@@ -24,6 +24,8 @@ struct ClaudePopoverContent: View {
     var planCheckLine: PlanCheckPopoverLine? = nil
     /// Nil draws no plan row, and the header names the plan: previews and pictures.
     var onOpenPlanCheck: (() -> Void)? = nil
+    /// What the idle card says instead of its usual text; nil keeps that text.
+    var idleDetail: String? = nil
 
     /// Plan Check's one way in for this tool (ruling 37): its words, where the row is drawn.
     private var planRowModel: PlanCheckPopoverRow? {
@@ -48,7 +50,7 @@ struct ClaudePopoverContent: View {
                 LoadingCardView(tool: .claude)
             case .idle:
                 planRow
-                IdleCardView(tool: .claude)
+                IdleCardView(tool: .claude, detail: idleDetail)
             case .firstRun:
                 FirstRunCardView(tool: .claude)
             case .content:

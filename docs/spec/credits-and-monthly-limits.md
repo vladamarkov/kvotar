@@ -321,7 +321,7 @@ claim no reading while one is held.
 | Case | Line 1 | Line 2 | Colour |
 |---|---|---|---|
 | Reached | `Spend limit reached — resets [date]` / `Monthly limit reached — resets [date]` | `blocked · resets [date] · ↻ [days]`, or `· as of [time]` when stale | Red, fresh or stale |
-| Stale, sign-in expired | `Claude sign-in expired — open Claude Code to reconnect.` | `as of [time] · [used] of [limit] · lower bound` | Grey |
+| Stale, sign-in expired | `Claude Code sign-in expired. Run Claude Code in Terminal.` | `as of [time] · [used] of [limit] · lower bound` | Grey |
 | Stale, refused | `Reconnecting…` | same | Grey |
 | Stale, other | `No fresh reading — showing last known` | same | Grey |
 | Forecast runs out early | `At this pace, runs out [stop] — [lead] before reset`. `[stop]` is `in ~3h20m` under 6 h, `in ~13h` to 48 h, `around Jul 18` from 48 h (`monthlyRunsOut`, `Fmt.estimatedStop`); `[lead]` is `~5h` or `about 14 days` (`Fmt.approxSpan`) | detail | Forecast dot |

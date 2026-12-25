@@ -8,6 +8,8 @@ private let appAccount = UUID(uuidString: "11111111-1111-4111-8111-111111111111"
 private let appOrg = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
 private let otherOrg = UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
 private let appNow = Date(timeIntervalSince1970: 1_800_000_000)
+private let expiredCLI = ClaudeCodeCredentialRead.available(
+    .init(accessToken: "synthetic-cli", expiresAt: appNow.timeIntervalSince1970 * 1000 - 1))
 private let password = Data("synthetic-safe-storage-password".utf8)
 
 private func cacheKey(account: UUID = appAccount, org: UUID = appOrg,
@@ -223,8 +225,10 @@ final class ClaudeAppSourceTests: XCTestCase {
         XCTAssertNotEqual(try? ClaudeAppCrypto.decrypt(encrypt(Data("fixture".utf8)), key: Data(repeating: 0, count: 16)), Data("fixture".utf8))
     }
 
-    func testGateOnlyPositiveAbsenceAndClickRechecksIt() async throws {
-        for mode in 0..<5 {
+    /// An unreadable, undecodable or unexpired Claude Code item never opens the gate, and a token
+    /// with no expiry counts as unexpired. Absence and expiry each still need the app and marker.
+    func testGateNeedsAbsenceOrExpiryAndClickRechecksIt() async throws {
+        for mode in 0..<9 {
             let fixture = AppFixture()
             fixture.change {
                 switch mode {
@@ -232,15 +236,19 @@ final class ClaudeAppSourceTests: XCTestCase {
                 case 1: $0.cliThrows = true
                 case 2: $0.presence.app = .absent
                 case 3: $0.presence.cacheMarker = .absent
-                default: $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: 0))
+                case 4: $0.cli = .available(.init(accessToken: "synthetic-cli"))
+                case 5: $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: 9e12))
+                case 6: $0.cli = expiredCLI; $0.presence.app = .absent
+                case 7: $0.cli = expiredCLI; $0.presence.config = .absent
+                default: $0.cli = expiredCLI; $0.presence.cacheMarker = .absent
                 }
             }
             let resolver = fixture.resolver()
             _ = try? await resolver.resolve()
             await resolver.connect()
             let state = await resolver.connection
-            XCTAssertFalse(state.offersConnection)
-            XCTAssertEqual(fixture.value(\.keyReads), [])
+            XCTAssertFalse(state.offersConnection, "mode \(mode)")
+            XCTAssertEqual(fixture.value(\.keyReads), [], "mode \(mode)")
         }
         let fixture = AppFixture() // card-to-click race
         let target = fixture.resolver()
@@ -248,6 +256,159 @@ final class ClaudeAppSourceTests: XCTestCase {
         fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli")) }
         await target.connect()
         XCTAssertTrue(fixture.value(\.keyReads).isEmpty)
+    }
+
+    /// An expired Claude Code item offers Connect while the user still counts as detected: the
+    /// poll ends as that expiry, with no request and no Safe Storage read.
+    func testExpiredCodeOffersConnectAndStaysDetected() async throws {
+        let fixture = AppFixture()
+        fixture.change { $0.cli = expiredCLI }
+        let adapter = ClaudeAccountAdapter(tokenProvider: fixture, fetcher: fixture,
+                                           sourceResolver: fixture.resolver(),
+                                           localConfigURL: isolatedConfigURL(), now: { appNow })
+        do { _ = try await adapter.fetchQuotaSnapshot(); XCTFail("expired token used") }
+        catch { XCTAssertEqual(error as? AccountAdapterError, .credentialExpired(details: nil)) }
+        let health = await adapter.health
+        XCTAssertEqual(health, .credentialExpired)
+        let offered = await adapter.claudeAppConnection
+        XCTAssertEqual(offered?.state, .ready)
+        XCTAssertEqual(offered?.offersConnection, true)
+        XCTAssertEqual(offered?.codeExpired, true)
+        XCTAssertEqual(offered?.codeAbsent, false, "expired is not missing")
+        XCTAssertTrue(fixture.value(\.keyReads).isEmpty)
+        XCTAssertTrue(fixture.value(\.requests).isEmpty)
+
+        // The offer goes with the next fresh reading.
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: 9e12)) }
+        let snapshot = try await adapter.fetchQuotaSnapshot()
+        XCTAssertEqual(snapshot.source, .oauth)
+        let after = await adapter.claudeAppConnection
+        XCTAssertEqual(after?.offersConnection, false)
+        XCTAssertEqual(after?.codeExpired, false)
+        XCTAssertTrue(fixture.value(\.keyReads).isEmpty)
+    }
+
+    /// Terminal renewed the token between the offer and the click: nothing is read or asked.
+    func testCodeRenewedBeforeTheClickStopsBeforeSafeStorage() async throws {
+        let fixture = AppFixture()
+        fixture.change { $0.cli = expiredCLI }
+        let resolver = fixture.resolver()
+        _ = try await resolver.resolve()
+        let offered = await resolver.connection
+        XCTAssertTrue(offered.offersConnection)
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: 9e12)) }
+        await resolver.connect()
+        XCTAssertTrue(fixture.value(\.keyReads).isEmpty)
+        XCTAssertTrue(fixture.value(\.requests).isEmpty)
+        XCTAssertNil(fixture.value { $0.binding.identityDigest })
+        let state = await resolver.connection
+        XCTAssertFalse(state.offersConnection)
+    }
+
+    /// Connected from an expired item: the app is used while it stays expired, a renewed token of
+    /// the same account wins, and another account's gives the existing "differs" state.
+    func testConnectFromExpiredCodeKeepsPrecedence() async throws {
+        let fixture = AppFixture()
+        fixture.change { $0.cli = expiredCLI }
+        let resolver = fixture.resolver()
+        _ = try await resolver.resolve()
+        await resolver.connect()
+        XCTAssertEqual(fixture.value(\.keyReads), [true])
+        let connected = await resolver.connection
+        XCTAssertEqual(connected.state, .connected)
+        let expired = try await resolver.resolve()
+        XCTAssertEqual(expired?.source, .claudeApp)
+        fixture.change { $0.cli = .available(.init(accessToken: "synthetic-cli", expiresAt: 9e12)) }
+        let same = try await resolver.resolve()
+        XCTAssertEqual(same?.source, .oauth)
+        fixture.change {
+            $0.cli = .available(.init(accessToken: "synthetic-cli-2", expiresAt: 9e12))
+            $0.cliOrg = otherOrg
+        }
+        let different = try await resolver.resolve()
+        XCTAssertEqual(different?.source, .claudeApp)
+        let mismatch = await resolver.connection
+        XCTAssertEqual(mismatch.state, .codeIdentityDiffers)
+        XCTAssertEqual(fixture.value(\.keyReads), [true], "one click, one interactive read")
+    }
+
+    /// A denial beside an expired item is remembered across a relaunch, still ends each poll as
+    /// the expiry, and only Retry asks again.
+    func testDenialFromExpiredCodeIsRememberedUntilRetry() async throws {
+        let fixture = AppFixture()
+        fixture.change { $0.cli = expiredCLI; $0.keyResult = .permissionDenied }
+        let resolver = fixture.resolver()
+        _ = try await resolver.resolve()
+        await resolver.connect()
+        let denied = await resolver.connection
+        XCTAssertEqual(denied.state, .permissionRequired)
+        XCTAssertTrue(denied.offersConnection)
+
+        let restarted = fixture.resolver()
+        let polled = try await restarted.resolve()
+        XCTAssertEqual(polled?.source, .oauth, "handed to the expiry gate, still detected")
+        let remembered = await restarted.connection
+        XCTAssertEqual(remembered.state, .permissionRequired)
+        XCTAssertTrue(remembered.offersConnection)
+        XCTAssertEqual(fixture.value(\.keyReads), [true])
+
+        fixture.change { $0.keyResult = .password(password) }
+        await restarted.connect()
+        XCTAssertEqual(fixture.value(\.keyReads), [true, true])
+        let resolved = try await restarted.resolve()
+        XCTAssertEqual(resolved?.source, .claudeApp)
+    }
+
+    /// A grant revoked after connecting offers Retry beside an expired item at once. If the app
+    /// moved to another account meanwhile, that Retry does not follow it.
+    func testRetryBesideExpiredCodeNeverRebinds() async throws {
+        let fixture = AppFixture()
+        fixture.change { $0.cli = expiredCLI }
+        await fixture.resolver().connect()
+        fixture.change { $0.keyResult = .permissionDenied }
+        let restarted = fixture.resolver()
+        _ = try? await restarted.resolve()
+        let revoked = await restarted.connection
+        XCTAssertEqual(revoked.state, .permissionRequired)
+        XCTAssertTrue(revoked.offersConnection)
+
+        fixture.change {
+            $0.keyResult = .password(password); $0.requests = []
+            $0.config = config([cacheKey(org: otherOrg): entry("synthetic-new")]); $0.profileOrg = otherOrg
+        }
+        await restarted.connect()
+        let changed = await restarted.connection
+        XCTAssertEqual(changed.state, .accountChanged)
+        XCTAssertFalse(changed.offersConnection, "expiry does not offer Connect again")
+        XCTAssertTrue(fixture.value(\.requests).isEmpty)
+        XCTAssertEqual(fixture.value(\.rebounds), 0)
+        let reads = fixture.value(\.keyReads)
+        await restarted.connect()
+        XCTAssertEqual(fixture.value(\.keyReads), reads, "the click is refused too")
+
+        // With the item gone, the existing Connect again applies.
+        fixture.change { $0.cli = .absent }
+        _ = try? await restarted.resolve()
+        let absent = await restarted.connection
+        XCTAssertTrue(absent.offersConnection)
+    }
+
+    /// After a click that found nothing usable, background polls stay silent and still end as
+    /// Claude Code's expiry, also when the app's config cannot be read.
+    func testExpiredCodeOutranksAnUnusableApp() async throws {
+        let fixture = AppFixture()
+        fixture.change { $0.cli = expiredCLI; $0.config = config([cacheKey(): entry(expiry: 0)]) }
+        let resolver = fixture.resolver()
+        await resolver.connect()
+        let polled = try await resolver.resolve()
+        XCTAssertEqual(polled?.source, .oauth)
+        let state = await resolver.connection
+        XCTAssertEqual(state.state, .expired)
+        XCTAssertFalse(state.offersConnection)
+        fixture.change { $0.configReadFails = true }
+        let unreadable = try await resolver.resolve()
+        XCTAssertEqual(unreadable?.source, .oauth)
+        XCTAssertEqual(fixture.value(\.keyReads), [true])
     }
 
     func testMissingMarkerGuidesSignInWithoutTreatingReadErrorsAsSignedOut() async throws {

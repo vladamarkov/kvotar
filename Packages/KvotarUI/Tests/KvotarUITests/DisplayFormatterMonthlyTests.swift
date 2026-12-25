@@ -710,7 +710,7 @@ final class DisplayFormatterMonthlyTests: XCTestCase {
                                          freezeReason: .credentialExpired,
                                          now: nowClaudeHealthy)
         XCTAssertEqual(cl.header?.verdict?.line1,
-                       "Claude sign-in expired — open Claude Code to reconnect.")
+                       "Claude Code sign-in expired. Run Claude Code in Terminal.")
         XCTAssertEqual(cl.header?.heroText, "42%", "lower bound kept (D-35)")
         XCTAssertEqual(cl.dot, .grey)
         let stamp = Calendar.current.isDate(claudeStaleAsOf, inSameDayAs: nowClaudeHealthy)
