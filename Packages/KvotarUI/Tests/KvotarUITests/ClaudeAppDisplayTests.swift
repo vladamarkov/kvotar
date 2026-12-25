@@ -140,7 +140,7 @@ final class ClaudeAppDisplayTests: XCTestCase {
         let sources: [QuotaSource?] = [nil, .oauth]
         for source in sources {
             let glossary = ExplanationRegistry.sourceTagGlossary(tool: .claude, source: source)
-            XCTAssertTrue(glossary.hasSuffix("*sign-in expired* — run Claude Code in Terminal to renew it."))
+            XCTAssertTrue(glossary.hasSuffix("*sign-in expired* — run Claude Code in Terminal."))
             XCTAssertFalse(glossary.contains("Claude app"))
         }
         let app = ExplanationRegistry.sourceTagGlossary(tool: .claude, source: .claudeApp)
