@@ -23,6 +23,52 @@ final class ClaudeAppDisplayTests: XCTestCase {
             }
         }
     }
+    /// Beside an expired Claude Code sign-in the Terminal advice comes first, and the Claude app
+    /// is named only while it can be connected.
+    func testExpiredCodeNamesTheAppOnlyWhenConnectIsOffered() {
+        func card(_ state: ClaudeAppConnection.State, gate: Bool = true) -> ClaudeAppCard? {
+            DisplayFormatter.claudeAppCard(.init(state: state, gate: gate, appPresent: true, codeExpired: true))
+        }
+        let ready = card(.ready)
+        XCTAssertEqual(ready?.title, "Claude Code sign-in expired")
+        XCTAssertEqual(ready?.detail,
+            "Run Claude Code in Terminal, or connect the Claude app to see that account’s quota.")
+        XCTAssertEqual(ready?.action, "Connect Claude app")
+        XCTAssertEqual(card(.permissionRequired)?.action, "Retry")
+        for state in [ClaudeAppConnection.State.ready, .permissionRequired, .noEntry] {
+            let offered = card(state)
+            XCTAssertTrue(offered?.detail.hasPrefix("Run Claude Code in Terminal") == true)
+            XCTAssertNotNil(offered?.permissionNote)
+            let copy = [offered?.title, offered?.detail, offered?.permissionNote].compactMap { $0 }
+                .joined(separator: " ").lowercased()
+            for word in UserCopyRules.pollingWords { XCTAssertFalse(copy.contains(word.lowercased()), word) }
+            XCTAssertNil(card(state, gate: false))
+        }
+        for state in [ClaudeAppConnection.State.unavailable, .signInRequired, .expired, .ambiguous, .unreadable] {
+            XCTAssertNil(card(state), state.rawValue)
+        }
+        XCTAssertFalse(DisplayFormatter.codeExpiredLine.contains("Claude app"))
+        for word in UserCopyRules.pollingWords {
+            XCTAssertFalse(DisplayFormatter.codeExpiredLine.lowercased().contains(word.lowercased()), word)
+        }
+    }
+
+    /// A launch with no saved reading has no verdict line, so the idle card says it.
+    @MainActor
+    func testIdleCardNamesTheExpiryWithNoSavedReading() {
+        let vm = AppViewModel()
+        vm.applyUnavailable(tool: .claude)
+        vm.applyClaudeAppConnection(.init(state: .ready, gate: true, appPresent: true, codeExpired: true))
+        XCTAssertEqual(vm.claudeState.phase, .idle)
+        XCTAssertTrue(vm.detectedTools.contains(.claude))
+        XCTAssertEqual(DisplayFormatter.claudeIdleDetail(vm.claudeAppConnection),
+                       "Claude Code sign-in expired. Run Claude Code in Terminal.")
+        XCTAssertEqual(vm.claudeAppCard?.action, "Connect Claude app")
+        XCTAssertNil(DisplayFormatter.claudeIdleDetail(nil))
+        XCTAssertNil(DisplayFormatter.claudeIdleDetail(.init(codeAbsent: true)))
+        XCTAssertNil(DisplayFormatter.claudeIdleDetail(.init(usingApp: true, codeExpired: true)))
+    }
+
     func testCLIUsersHaveNoAppSetupCardAndSourcesAreNamedOnlyWhenKnown() {
         let cli = ClaudeAppConnection(state: .unavailable, appPresent: true)
         XCTAssertNil(DisplayFormatter.claudeAppCard(cli))
@@ -87,19 +133,19 @@ final class ClaudeAppDisplayTests: XCTestCase {
         let card = ExplanationRegistry.sourceTagCard(tool: .claude,
             tag: SourceTag(base: "Source: Claude app · exact"), freeze: .claudeAppExpired)
         XCTAssertTrue(card?.contains("waiting for the Claude app to renew it") == true)
-        XCTAssertFalse(card?.contains("open Claude Code") == true)
+        XCTAssertFalse(card?.contains("run Claude Code") == true)
     }
 
     func testExpiryGlossaryKeepsCodeCopyUnlessAppSourceIsInUse() {
         let sources: [QuotaSource?] = [nil, .oauth]
         for source in sources {
             let glossary = ExplanationRegistry.sourceTagGlossary(tool: .claude, source: source)
-            XCTAssertTrue(glossary.hasSuffix("*sign-in expired* — open Claude Code to sign in again."))
+            XCTAssertTrue(glossary.hasSuffix("*sign-in expired* — run Claude Code in Terminal."))
             XCTAssertFalse(glossary.contains("Claude app"))
         }
         let app = ExplanationRegistry.sourceTagGlossary(tool: .claude, source: .claudeApp)
         XCTAssertTrue(app.hasSuffix("*sign-in expired* — waiting for the Claude app to renew it."))
-        XCTAssertFalse(app.contains("open Claude Code"))
+        XCTAssertFalse(app.contains("run Claude Code"))
     }
 
     func testMissingAppSignInGuidanceNeverSendsUserToCodeOrOffersPermissionAction() {

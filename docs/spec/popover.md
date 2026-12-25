@@ -137,8 +137,9 @@ test `testApplyUndetectedRendersFirstRunPerTool`)
 ### Claude app connection
 
 Issue #26 adds a formatter-owned connection card to the Claude setup card (including welcome),
-the per-tool popover, and a matching right-click action. All actions recheck exit 44 plus app/config
-marker presence. Re-check remains a background read and cannot authorize a dialog.
+the per-tool popover, and a matching right-click action. All actions recheck the
+[gate](credentials.md#the-claude-app-connection): a missing or expired Claude Code item, plus
+app/config marker presence. Re-check remains a background read and cannot authorize a dialog.
 
 | State, in priority order | Action |
 |---|---|
@@ -152,6 +153,18 @@ marker presence. Re-check remains a background read and cannot authorize a dialo
 | Read failure | Re-check only |
 | Connected | No connection card |
 | Valid CLI identity differs or cannot be verified | Keep the app source and explain why |
+
+**Beside an expired Claude Code sign-in** with no app connected (issue #47), the card is titled
+`Claude Code sign-in expired` and shows only while an action is offered. Otherwise the Claude app is
+not mentioned and the Terminal advice stands alone. It goes away on the next fresh reading.
+
+| State | Text | Action |
+|---|---|---|
+| Ready | `Run Claude Code in Terminal, or connect the Claude app to see that account’s quota.` | Connect Claude app |
+| Permission denied | `Run Claude Code in Terminal, or use the button to ask macOS again for access to the Claude app and see that account’s quota.` | Retry |
+| No eligible entry | `Run Claude Code in Terminal. Kvotar cannot find an eligible sign-in in the Claude app.` | Connect Claude app |
+
+An expired item never offers Connect again.
 
 `Retry` is the issue's approved **permission action**, not polling copy; the polling-word list is
 unchanged. Connect/Retry carry: “Always Allow avoids repeat prompts while the grant, item and
@@ -174,7 +187,7 @@ Inside the tool view, each tab renders by its `PopoverPhase`:
 | Phase | When | Shows |
 |---|---|---|
 | `loading` | From launch until the tool's first result | `Connecting…` with a spinner, then `Fetching account data. This takes a few seconds on first launch.` (Claude) or `Starting Codex app-server. This takes a few seconds on first launch.` (Codex) |
-| `idle` | No reading at all and the state is Idle | `––` (the menu bar's no-reading mark, `DisplayFormatter.idleCardMark`, the one change this card took when the menu bar dropped `est`), then `No active session, or account data is temporarily unavailable. Local session data appears here when Claude Code is active.` (or `Codex`) |
+| `idle` | No reading at all and the state is Idle | `––` (the menu bar's no-reading mark, `DisplayFormatter.idleCardMark`, the one change this card took when the menu bar dropped `est`), then `No active session, or account data is temporarily unavailable. Local session data appears here when Claude Code is active.` (or `Codex`). With an expired Claude Code sign-in and no connected app, the text is `Claude Code sign-in expired. Run Claude Code in Terminal.` (`claudeIdleDetail`) |
 | `content` | Any reading exists, fresh, stale or restored | The sections below |
 | `firstRun` | The tool is not detected | The setup card. In practice this branch is not reached from a tab: an undetected tool has no tab, and the active tab moves off a tool that becomes undetected |
 

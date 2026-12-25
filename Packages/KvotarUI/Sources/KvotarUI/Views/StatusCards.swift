@@ -34,6 +34,8 @@ struct LoadingCardView: View {
 /// after timeout. Menu bar shows `CL ––`, and the card the same mark.
 struct IdleCardView: View {
     let tool: Tool
+    /// Replaces the usual text when the reason for having no reading is known.
+    var detail: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -43,8 +45,8 @@ struct IdleCardView: View {
             // REV-15 (STEP_27): also shown when credentials exist but account data stays
             // unavailable past the first-launch grace — copy must never reference polling
             // mechanics (§10.6 / absolute rules).
-            Text("No active session, or account data is temporarily unavailable. "
-                 + "Local session data appears here when \(tool == .claude ? "Claude Code" : "Codex") is active.")
+            Text(detail ?? ("No active session, or account data is temporarily unavailable. "
+                 + "Local session data appears here when \(tool == .claude ? "Claude Code" : "Codex") is active."))
                 .font(.callout)
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

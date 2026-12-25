@@ -580,7 +580,7 @@ extension ClaudeDisplayState {
     static let signinExpired = ClaudeDisplayState(
         dot: .grey, phase: .content,
         header: Stub.header(hero: "41%", progress: 0.41, caption: "5-hour quota left",
-                            verdict: HeaderVerdict(line1: "Claude sign-in expired — open Claude Code to reconnect.",
+                            verdict: HeaderVerdict(line1: "Claude Code sign-in expired. Run Claude Code in Terminal.",
                                                    colour: .grey,
                                                    line2: "as of 2:36 am · lower bound"),
                             plan: "Pro", badge: .stale, burn: nil, burnTier: nil,
@@ -681,7 +681,7 @@ extension ClaudeDisplayState {
     static let entMonthlySigninExpired = ClaudeDisplayState(
         dot: .grey, phase: .content,
         header: entHeader(hero: "42%", progress: 0.42,
-                          verdict: HeaderVerdict(line1: "Claude sign-in expired — open Claude Code to reconnect.",
+                          verdict: HeaderVerdict(line1: "Claude Code sign-in expired. Run Claude Code in Terminal.",
                                                  colour: .grey,
                                                  line2: "as of 2:36 am · $69.16 of $120.00 · lower bound",
                                                  family: .monthly),

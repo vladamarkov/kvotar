@@ -47,9 +47,9 @@ It ships the menu bar and popover, notifications, the History window, the
 [first-run window](first-run-window.md), the right-click menu (which holds the settings available today; a separate Settings window is planned future work, Decided 1), the
 `kvotar` command-line tool and one local database ([storage](storage.md)).
 
-The Claude app can supply account quota after an explicit connection when no Claude Code credential
-exists ([credentials](credentials.md#the-claude-app-connection), issue #26). Its chat usage has no
-local session-log attribution and remains Elsewhere.
+The Claude app can supply account quota after an explicit connection when the Claude Code
+credential is missing or expired ([credentials](credentials.md#the-claude-app-connection), issues
+#26 and #47). Its chat usage has no local session-log attribution and remains Elsewhere.
 
 ## What Kvotar is not
 

@@ -1558,7 +1558,7 @@ final class DisplayFormatterTests: XCTestCase {
     }
 
     /// An expired sign-in reads as itself (D-38 — STEP_49): on the stale null/expired path a
-    /// `.credentialExpired` freeze reads "Claude sign-in expired — open Claude Code to reconnect.",
+    /// `.credentialExpired` freeze reads "Claude Code sign-in expired. Run Claude Code in Terminal.",
     /// grey — waiting cannot recover it, so the line names the fix. Auth-state honesty, not
     /// polling mechanics (§1.4 / §10 copy ban intact). Wins over the `.rateLimited` "Reconnecting…".
     func testCredentialExpiredFreezeRendersSigninExpiredClaude() {
@@ -1567,7 +1567,7 @@ final class DisplayFormatterTests: XCTestCase {
             state: .idleFallback, snapshot: snapshot(resetsInMin: -30), forecast: nil,
             staleAsOf: asOf, freezeReason: .credentialExpired, now: now)
         XCTAssertEqual(c.header?.verdict?.line1,
-                       "Claude sign-in expired — open Claude Code to reconnect.")
+                       "Claude Code sign-in expired. Run Claude Code in Terminal.")
         XCTAssertEqual(c.header?.verdict?.line2, "—")
         XCTAssertEqual(c.header?.heroText, "——")
         XCTAssertEqual(c.dot, .grey)
@@ -1583,7 +1583,7 @@ final class DisplayFormatterTests: XCTestCase {
             staleAsOf: asOf, freezeReason: .credentialExpired, now: now)
         let bar = DisplayFormatter.staleMenuBar(tool: .claude, snapshot: expired, now: now)
         XCTAssertEqual(popover.header?.verdict?.line1,
-                       "Claude sign-in expired — open Claude Code to reconnect.")
+                       "Claude Code sign-in expired. Run Claude Code in Terminal.")
         XCTAssertEqual(bar.percentText, "––")
         XCTAssertEqual(bar.dot, .grey, "grey non-asserting form — no distinct sign-in glyph")
     }
@@ -1608,7 +1608,7 @@ final class DisplayFormatterTests: XCTestCase {
             staleAsOf: lastPoll, freezeReason: .credentialExpired, now: sixDaysLater)
 
         XCTAssertEqual(c.header?.verdict?.line1,
-                       "Claude sign-in expired — open Claude Code to reconnect.",
+                       "Claude Code sign-in expired. Run Claude Code in Terminal.",
                        "a six-day-old reading must not be presented as an answer")
         XCTAssertEqual(c.header?.heroText, "——", "the expired window degrades to unknown, not 11%")
         XCTAssertEqual(c.dot, .grey)

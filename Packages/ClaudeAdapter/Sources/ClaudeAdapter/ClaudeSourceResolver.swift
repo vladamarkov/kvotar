@@ -29,6 +29,8 @@ public actor ClaudeSourceResolver {
     private var proof: (ClaudeAppCandidate, ClaudeProfileResponse, Date)?
     private var codeProof: (ClaudeCredential, ClaudeProfileResponse, Date)?
     private var status = ClaudeAppConnection()
+    /// The app, its config and its cache marker were all present at the last look.
+    private var canConnect = false
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     /// A profile 429 met during Connect, which has no poll to end, and when its wait ends. The
@@ -127,21 +129,44 @@ public actor ClaudeSourceResolver {
         binding = next
     }
 
+    /// Records what this read of Claude Code's item and the app's files allows.
+    private func updateGate(cli: ClaudeCodeCredentialRead, presence: ClaudeAppPresence) {
+        status.codeAbsent = cli == .absent
+        if case .available(let value) = cli {
+            status.codeExpired = ClaudeAccountAdapter.isCredentialExpired(value, now: now())
+        } else { status.codeExpired = false }
+        canConnect = presence.canConnect
+        updateGate()
+    }
+    /// A missing Claude Code item opens every action. An expired one opens only the first Connect
+    /// and the permission Retry, never "Connect again" after an account change.
+    private func updateGate() {
+        let expiredAllows = status.codeExpired && !binding.requiresReconnect
+            && (binding.identityDigest == nil || binding.permissionDenied)
+        status.gate = canConnect && (status.codeAbsent || expiredAllows)
+    }
+
     public func connect() async {
         await enter(); defer { leave() }
         do {
             try await restore()
             let presence = detector()
             let cli = try code.readOutcome()
-            status.gate = cli == .absent && presence.canConnect
-            status.codeAbsent = cli == .absent
+            updateGate(cli: cli, presence: presence)
             guard status.gate else { return }
-            status = .init(state: .ready, gate: true, appPresent: true, codeAbsent: true,
-                           usingApp: binding.identityDigest != nil)
+            let codeAbsent = status.codeAbsent, codeExpired = status.codeExpired
+            status = .init(state: .ready, gate: true, appPresent: true, codeAbsent: codeAbsent,
+                           usingApp: binding.identityDigest != nil, codeExpired: codeExpired)
             // Clear permission memory only on a deliberate click. Persistence failure stops here.
             var next = binding; next.permissionDenied = false; next.connectionRequested = true
             try await persist(next)
+            updateGate()
             guard let selected = try await candidate(allowInteraction: true) else { return }
+            // Beside an expired item, Retry restores the connected account and never moves to
+            // another one.
+            if !codeAbsent, let bound = binding.identityDigest, bound != selected.identity.digest {
+                try await changedIdentity(); return
+            }
             let checked: ClaudeProfileResponse?
             do { checked = try await verifiedProfile(selected.credential, source: .claudeApp) }
             catch let error as AccountAdapterError {
@@ -170,7 +195,9 @@ public actor ClaudeSourceResolver {
             try await persist(.init(identityDigest: digest, connectionRequested: true),
                               reboundTo: rebound ? account : nil)
             proof = (selected, profile, readAt); codeProof = nil
-            status = .init(state: .connected, gate: true, appPresent: true, codeAbsent: true, usingApp: true)
+            status = .init(state: .connected, gate: true, appPresent: true, codeAbsent: codeAbsent,
+                           usingApp: true, codeExpired: codeExpired)
+            updateGate()
         } catch { status.state = .unreadable }
     }
 
@@ -200,18 +227,18 @@ public actor ClaudeSourceResolver {
         let cli: ClaudeCodeCredentialRead
         do { cli = try code.readOutcome() }
         catch {
-            status.gate = false; status.codeAbsent = false
+            status.gate = false; status.codeAbsent = false; status.codeExpired = false
+            canConnect = false
             if binding.identityDigest == nil { throw error }
             // A connected app source does not depend on the CLI remaining absent/readable.
             return try await resolveApp(presence: presence, codeCredential: nil, codeReadAt: now())
         }
         let codeReadAt = now()
-        status.gate = cli == .absent && presence.canConnect
-        status.codeAbsent = cli == .absent
+        updateGate(cli: cli, presence: presence)
         status.appPresent = presence.app == .present
         guard binding.identityDigest != nil else {
             status.usingApp = false
-            if case .available(let credential) = cli {
+            if case .available(let credential) = cli, !status.codeExpired {
                 status.state = .unavailable
                 return .init(credential: credential, source: .oauth, profile: nil,
                              credentialReadAt: codeReadAt)
@@ -225,7 +252,18 @@ public actor ClaudeSourceResolver {
                 status.state = .unavailable
             }
             if presence.canConnect, binding.connectionRequested, !binding.permissionDenied {
-                if try await candidate(allowInteraction: false) != nil { status.state = .ready }
+                do {
+                    if try await candidate(allowInteraction: false) != nil { status.state = .ready }
+                } catch {
+                    // The poll still ends as Claude Code's expiry, not as an app read failure.
+                    guard status.codeExpired else { throw error }
+                }
+            }
+            // An expired item still counts as detected: the adapter's own expiry gate ends the
+            // poll without a request.
+            if case .available(let credential) = cli {
+                return .init(credential: credential, source: .oauth, profile: nil,
+                             credentialReadAt: codeReadAt)
             }
             // Preserve the existing CLI decode-failure result, but never open the connect gate.
             return nil
@@ -298,6 +336,7 @@ public actor ClaudeSourceResolver {
         // Stop in memory even if saving fails; next selection will independently reject identity.
         status.state = .accountChanged; proof = nil
         try await persist(next)
+        updateGate()
     }
 
     private var selectedSnapshot = Data()
@@ -347,7 +386,8 @@ public actor ClaudeSourceResolver {
             status.state = .permissionRequired
             var next = binding; next.permissionDenied = true
             do { try await persist(next) }
-            catch { binding.permissionDenied = true; throw error }
+            catch { binding.permissionDenied = true; updateGate(); throw error }
+            updateGate()
             return false
         case .unavailable: status.state = .unreadable; return false
         }

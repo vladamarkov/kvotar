@@ -291,7 +291,7 @@ final class ExplanationRegistryTests: XCTestCase {
                        + "*Reconnecting…* — the account isn't answering right now.")
         XCTAssertEqual(ExplanationRegistry.sourceTagCard(tool: .claude, tag: tag, freeze: .signInExpired),
                        "**as of 11:32 pm:** the last good reading — nothing fresher was available. "
-                       + "*sign-in expired* — open Claude Code to sign in again.")
+                       + "*sign-in expired* — run Claude Code in Terminal.")
         let codexTag = SourceTag(base: "Source: app-server RPC · as of 11:32 pm")
         XCTAssertEqual(ExplanationRegistry.sourceTagCard(tool: .codex, tag: codexTag, freeze: .reconnecting),
                        "**as of 11:32 pm:** the last good reading — nothing fresher was available. "

@@ -9,11 +9,15 @@ public struct ClaudeAppConnection: Sendable, Equatable {
     public var state: State
     public var gate: Bool
     public var codeAbsent: Bool
+    /// Claude Code's item was read and is past the token's own expiry. It exists, so this is never
+    /// `codeAbsent`: the user still counts as detected.
+    public var codeExpired: Bool
     public var appPresent: Bool
     public var usingApp: Bool
     public init(state: State = .unavailable, gate: Bool = false,
-                appPresent: Bool = false, codeAbsent: Bool = false, usingApp: Bool = false) {
-        self.codeAbsent = codeAbsent
+                appPresent: Bool = false, codeAbsent: Bool = false, usingApp: Bool = false,
+                codeExpired: Bool = false) {
+        self.codeAbsent = codeAbsent; self.codeExpired = codeExpired
         self.state = state; self.gate = gate; self.appPresent = appPresent; self.usingApp = usingApp
     }
     public var offersConnection: Bool {
